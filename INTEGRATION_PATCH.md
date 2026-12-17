@@ -39,7 +39,7 @@ Add a voice tool declaration:
 - **Args:** `goal` (required string), `mode` (`"readonly"` default, or `"write"`), `repo_hint` (optional string, e.g. `"Dave356w/NFL-MODEL"`)
 - **Tiering:**
   - If `mode != "readonly"`, gate with your existing `await _request_tier2_approval(...)` modal on the R1.
-  - Otherwise dispatch directly via `dispatch_worker_job(goal, mode, repo_hint)` and return immediately so `gemini-live-1` speaks a short ack without blocking the voice loop.
+  - Otherwise dispatch directly via `await dispatch_worker_job_async(goal, mode, repo_hint)` and return immediately so `gemini-live-1` speaks a short ack without blocking the voice loop.
 
 ### B. `server.py` — Add `POST /api/worker/complete`
 ```python
@@ -78,13 +78,21 @@ async def worker_complete(request: Request):
 ```
 
 In the voice tool handler, call `await dispatch_worker_job_async(goal, mode, repo_hint)`,
-not the sync `dispatch_worker_job` — it makes two blocking HTTP calls.
+not the sync `dispatch_worker_job` — the sync version makes two blocking HTTP calls.
 
 ---
 
 ## Step 3: Deploy `charm-worker` Job on GCP (`us-central1`)
 
-### 1. Create a dedicated, near-zero-privilege worker service account (one-time)
+### 1. Optional: store a fine-grained **read-only** GitHub PAT for `Dave356w/*`
+Create this first so the secret-binding loop in step 2 succeeds cleanly:
+```bash
+printf '%s' 'YOUR_READONLY_GITHUB_PAT' | \
+  gcloud secrets create charm-github-pat --data-file=- --project=gen-lang-client-0655137848
+```
+*(Skip this step and drop `charm-github-pat` from step 2 and step 3 if you don't need private repo access.)*
+
+### 2. Create a dedicated, near-zero-privilege worker service account (one-time)
 The worker runs model-driven bash. Any shell in Cloud Run can mint an access token for the
 job's service account from the metadata server, so **do not run the worker as `charm-runner`**
 (which would also hold `run.developer`, i.e. it could redeploy `gemini-charm`).
@@ -101,13 +109,6 @@ for S in charm-gemini-api-key charm-token charm-workspace-url charm-workspace-se
 done
 ```
 
-### 2. Optional: store a fine-grained **read-only** GitHub PAT for `Dave356w/*`
-```bash
-printf '%s' 'YOUR_READONLY_GITHUB_PAT' | \
-  gcloud secrets create charm-github-pat --data-file=- --project=gen-lang-client-0655137848
-```
-(Create it before the loop in step 1, or drop it from that loop if you skip it.)
-
 ### 3. Build & deploy the `charm-worker` Cloud Run Job
 ```bash
 gcloud run jobs deploy charm-worker \
@@ -121,9 +122,9 @@ gcloud run jobs deploy charm-worker \
   --set-env-vars="CHARM_DEEP_MODEL=gemini-4-neon,WORKER_DEADLINE_S=540,CHARM_CALLBACK_URL=https://gemini-charm-168453102529.us-central1.run.app/api/worker/complete" \
   --set-secrets="GEMINI_API_KEY=charm-gemini-api-key:latest,CHARM_TOKEN=charm-token:latest,WORKSPACE_BRIDGE_URL=charm-workspace-url:latest,WORKSPACE_BRIDGE_SECRET=charm-workspace-secret:latest,GITHUB_PAT=charm-github-pat:latest"
 ```
-*(Drop `,GITHUB_PAT=charm-github-pat:latest` if you skip step 2.)*
-Worst case is 12 steps × 45 s shell + model latency, which is over 300 s. Keep
-`WORKER_DEADLINE_S` about 60 s under `--task-timeout` so the error callback still goes out.
+*(Drop `,GITHUB_PAT=charm-github-pat:latest` if you skipped step 1.)*
+Worst case is 12 steps × 45 s shell + model latency, which is over 300 s. `WORKER_DEADLINE_S`
+is enforced in `runner.py` (SIGALRM + SIGTERM handlers) about 60 s under `--task-timeout` so the error callback still goes out.
 
 Then let `charm-runner` (the service's SA) trigger **only this job**, with overrides:
 ```bash

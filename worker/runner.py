@@ -291,8 +291,11 @@ def notify_charm(status: str, title: str, summary: str, markdown_body: str) -> N
     raise RuntimeError(f"callback failed after retries: {_redact(str(last_err))}")
 
 
-class _Deadline(Exception):
-    pass
+class _Deadline(BaseException):
+    """BaseException on purpose: google-genai's automatic function calling catches
+    `Exception` raised inside a tool and hands it back to the model as
+    {"error": ...}, so an Exception-based deadline firing mid-tool would be
+    swallowed and the loop would keep running until Cloud Run kills the job."""
 
 
 def _on_alarm(signum, frame):
