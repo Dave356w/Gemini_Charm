@@ -39,6 +39,8 @@ Add a voice tool declaration:
 - **Args:** `goal` (required string), `mode` (`"readonly"` default, or `"write"`), `repo_hint` (optional string, e.g. `"Dave356w/NFL-MODEL"`)
 - **Tiering:**
   - If `mode != "readonly"`, gate with your existing `await _request_tier2_approval(...)` modal on the R1.
+    Note: the worker holds no write credentials. `write` mode lets it edit a local clone and return a
+    unified diff in the report for you to apply; it cannot push or change anything itself.
   - Otherwise dispatch directly via `await dispatch_worker_job_async(goal, mode, repo_hint)` and return immediately so `gemini-live-1` speaks a short ack without blocking the voice loop.
 
 ### B. `server.py` — Add `POST /api/worker/complete`
