@@ -13,10 +13,12 @@ gemini-charm (Cloud Run Service, 512Mi, --min-instances=1)
    │                           • gemini-4-neon bounded ReAct loop (MAX_STEPS=12)
    │                           • non-root bash, git, Python/pandas, GitHub API, read-only Workspace
    │                           • NO Drive OAuth, NO Gmail send
+   │                           • Gmail lock: after search_gmail, run_shell + fetch_url are off for the run
    │                                  │
    └── POST /api/worker/complete ◄────┘  (Bearer CHARM_TOKEN)
           • Saves YAML-frontmatter report to /tmp/charm/outputs/
           • Calls existing sync_drive_now() (drive.file scope intact)
+          • Dedupe: ignores callback replays; repeat news is saved but not pushed
           • Adds summary to TASKS + pushes live Stage Card to R1
 ```
 
@@ -28,6 +30,7 @@ Copy from this kit into your Chromebook repo:
 - `~/charm/worker/requirements.txt`
 - `~/charm/worker/runner.py`
 - `~/charm/tools/agent_worker.py`
+- `~/charm/tools/worker_dedupe.py`
 
 ---
 
@@ -44,7 +47,18 @@ Add a voice tool declaration:
   - Otherwise dispatch directly via `await dispatch_worker_job_async(goal, mode, repo_hint)` and return immediately so `gemini-live-1` speaks a short ack without blocking the voice loop.
 
 ### B. `server.py` — Add `POST /api/worker/complete`
+Copy `tools/worker_dedupe.py` next to `tools/agent_worker.py`. It decides two things:
+- **Replay** (the worker retried a callback you already processed) → acknowledged, nothing written or pushed.
+- **Repeat news** (a new run whose Stage Card summary matches one from the last 24 h, e.g. an
+  unchanged morning brief) → report saved to `outputs/` + Drive, **no R1 push**. Matching is
+  on normalized wording, so a reworded repeat still pushes. Error reports always push.
+
 ```python
+from tools.worker_dedupe import DedupeStore, delivery_key
+
+DATA_DIR = Path(os.environ.get("CHARM_DATA_DIR", "/tmp/charm"))
+WORKER_DEDUPE = DedupeStore(DATA_DIR / "state" / "worker_dedupe.json")
+
 @app.post("/api/worker/complete")
 async def worker_complete(request: Request):
     token = os.environ.get("CHARM_TOKEN", "")
@@ -59,28 +73,100 @@ async def worker_complete(request: Request):
     title = str(data.get("title", task_id))[:200]
     summary = str(data.get("summary", ""))[:500]
     markdown = str(data.get("markdown", ""))[:200_000]
-    status = data.get("status", "done")
+    status = "error" if data.get("status") == "error" else "done"
+    email_derived = data.get("email_derived") is True
 
-    # 1. Write YAML-frontmatter report. task_id in the filename so a recurring
-    #    title (e.g. the daily morning brief) never overwrites an earlier report.
-    created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    verdict = WORKER_DEDUPE.check_and_record(delivery_key(data), summary, status)
+    if verdict.replay:
+        return {"ok": True, "duplicate": True}
+
+    # 1. Write YAML-frontmatter report. Timestamp + task_id in the filename: a recurring
+    #    job has a fixed task_id ("morning-brief"), so task_id alone would overwrite daily.
+    now = datetime.datetime.now(datetime.timezone.utc)
+    created = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "report"
-    out_path = Path(os.environ.get("CHARM_DATA_DIR", "/tmp/charm")) / "outputs" / f"{slug}-{task_id}.md"
+    out_path = DATA_DIR / "outputs" / f"{now:%Y%m%d-%H%M%S}-{slug}-{task_id}.md"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(
         f"---\ntitle: {json.dumps(title)}\ncreated: {created}\nstatus: {json.dumps(status)}\n"
-        f"task_id: {json.dumps(task_id)}\nsummary: {json.dumps(summary)}\n---\n\n{markdown}\n",
+        f"task_id: {json.dumps(task_id)}\nemail_derived: {json.dumps(email_derived)}\n"
+        f"repeat: {json.dumps(verdict.repeat_content)}\nsummary: {json.dumps(summary)}\n---\n\n{markdown}\n",
         encoding="utf-8",
     )
 
-    # 2. Sync to Drive (preserves drive.file scope) & record Stage Card / Task
+    # 2. Always sync to Drive (preserves drive.file scope)
     await sync_drive_now()
-    # Push live stage_card if R1 WebSocket is active + append to state/cards.json or heartbeat.json
-    return {"ok": True, "file": out_path.name}
+
+    # 3. Stage Card / TASKS only when it is news
+    if verdict.push:
+        card_label = "From email: " if email_derived else ""  # injected text can reach the summary
+        # push_stage_card(f"{card_label}{summary}", file=out_path.name)  # your existing R1 push
+        # + append to state/cards.json or heartbeat.json
+    return {"ok": True, "file": out_path.name, "pushed": verdict.push,
+            "repeat": verdict.repeat_content}
 ```
+Dedupe state lives in `CHARM_DATA_DIR` and is per instance: with `--max-instances` above 1,
+or after a restart that clears `/tmp`, the worst case is a duplicate card, never a lost report.
 
 In the voice tool handler, call `await dispatch_worker_job_async(goal, mode, repo_hint)`,
 not the sync `dispatch_worker_job` — the sync version makes two blocking HTTP calls.
+
+### C. Apps Script bridge — worker secret + snippet-only Gmail
+The worker's read-only rule is enforced in `runner.py` today; enforce it in the bridge too, with
+a secret only the worker holds. Add two Script Properties (Project Settings → Script Properties):
+`CHARM_SECRET` (your existing full-access secret) and `WORKER_SECRET` (new; generate with
+`openssl rand -hex 32`). Then put this guard at the top of your existing `doPost`:
+
+```javascript
+const WORKER_ACTIONS = ["list_calendar_events", "list_google_tasks", "search_gmail"];
+
+function safeEquals_(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// Worker version of search_gmail: headers + short snippet only, recent, never spam/trash.
+function workerSearchGmail_(params) {
+  const userQuery = String((params && params.query) || "").replace(/[(){}]/g, " ").slice(0, 200);
+  const query = `(${userQuery}) newer_than:7d -in:spam -in:trash`;
+  const max = Math.min(Number((params && params.max) || 20), 20);
+  return GmailApp.search(query, 0, max).map((t) => {
+    const m = t.getMessages().pop();
+    return {
+      from: m.getFrom(),
+      subject: m.getSubject(),
+      date: m.getDate().toISOString(),
+      snippet: m.getPlainBody().replace(/\s+/g, " ").slice(0, 300),
+      unread: t.isUnread(),
+    };
+  });
+}
+
+function doPost(e) {
+  const body = JSON.parse(e.postData.contents || "{}");
+  const props = PropertiesService.getScriptProperties();
+  const isWorker = safeEquals_(body.secret, props.getProperty("WORKER_SECRET"));
+  const isCharm = !isWorker && safeEquals_(body.secret, props.getProperty("CHARM_SECRET"));
+  if (!isWorker && !isCharm) return json_({ error: "unauthorized" });
+
+  if (isWorker) {
+    if (WORKER_ACTIONS.indexOf(body.action) === -1) return json_({ error: "action not allowed for worker" });
+    if (body.action === "search_gmail") return json_({ threads: workerSearchGmail_(body.params) });
+    // calendar/tasks: fall through to your existing read handlers below
+  }
+
+  // ... your existing action dispatch, unchanged ...
+}
+```
+Redeploy the web app (**Deploy → Manage deployments → Edit → New version**) so the URL stays the same.
+Stripping `(){}` and appending the filters at the top level means a query like
+`x) OR (in:spam` cannot widen the search.
 
 ---
 
@@ -105,7 +191,10 @@ gcloud iam service-accounts create charm-worker --project=$P \
 W=charm-worker@$P.iam.gserviceaccount.com
 
 # Worker may read ONLY its own secrets — grant per secret, not project-wide
-for S in charm-gemini-api-key charm-token charm-workspace-url charm-workspace-secret charm-github-pat; do
+# Worker-only bridge secret (same value as the WORKER_SECRET Script Property in Step 2C)
+printf '%s' 'PASTE_WORKER_SECRET' | gcloud secrets create charm-worker-bridge-secret --data-file=- --project=$P
+
+for S in charm-gemini-api-key charm-token charm-workspace-url charm-worker-bridge-secret charm-github-pat; do
   gcloud secrets add-iam-policy-binding $S --project=$P \
     --member="serviceAccount:$W" --role="roles/secretmanager.secretAccessor"
 done
@@ -122,7 +211,7 @@ gcloud run jobs deploy charm-worker \
   --task-timeout=600s \
   --max-retries=0 \
   --set-env-vars="CHARM_DEEP_MODEL=gemini-4-neon,WORKER_DEADLINE_S=540,CHARM_CALLBACK_URL=https://gemini-charm-168453102529.us-central1.run.app/api/worker/complete" \
-  --set-secrets="GEMINI_API_KEY=charm-gemini-api-key:latest,CHARM_TOKEN=charm-token:latest,WORKSPACE_BRIDGE_URL=charm-workspace-url:latest,WORKSPACE_BRIDGE_SECRET=charm-workspace-secret:latest,GITHUB_PAT=charm-github-pat:latest"
+  --set-secrets="GEMINI_API_KEY=charm-gemini-api-key:latest,CHARM_TOKEN=charm-token:latest,WORKSPACE_BRIDGE_URL=charm-workspace-url:latest,WORKSPACE_BRIDGE_SECRET=charm-worker-bridge-secret:latest,GITHUB_PAT=charm-github-pat:latest"
 ```
 *(Drop `,GITHUB_PAT=charm-github-pat:latest` if you skipped step 1.)*
 Worst case is 12 steps × 45 s shell + model latency, which is over 300 s. `WORKER_DEADLINE_S`
