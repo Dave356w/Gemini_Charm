@@ -308,40 +308,56 @@ async function loadTasks() {
       };
     });
     box.querySelectorAll('.task-item').forEach(el => {
-      el.onclick = async () => {
+      const cb = el.querySelector('.task-box');
+      const selectPill = () => {
+        $$('.r1-focus').forEach(x => x.classList.remove('r1-focus'));
+        el.classList.add('r1-focus');
+        r1FocusIdx = getFocusables().indexOf(el);
+        window.CharmNative?.haptic?.('detent');
+      };
+      el.onclick = () => {
         if (el.dataset.clearing) return;
-        if (!el.classList.contains('r1-focus')) {
-          $$('.r1-focus').forEach(x => x.classList.remove('r1-focus'));
-          el.classList.add('r1-focus');
-          r1FocusIdx = getFocusables().indexOf(el);
-          window.CharmNative?.haptic?.('detent');
-          return;
-        }
-        el.dataset.clearing = '1';
-        el.classList.add('done');
-        const cb = el.querySelector('.task-box');
-        if (cb) cb.textContent = '✓';
-        window.CharmNative?.haptic?.('confirm');
-        const lineNum = Number(el.dataset.line);
-        const fadeDone = new Promise(r => setTimeout(() => {
-          el.classList.add('clearing');
-          setTimeout(r, 240);
-        }, 120));
-        try {
-          await Promise.all([
-            fadeDone,
-            apiFetch('/api/heartbeat/toggle', { method: 'POST', body: JSON.stringify({ line: lineNum }) }),
-          ]);
-          el.remove();
+        if (el.classList.contains('r1-focus')) {
+          el.classList.remove('r1-focus');
           r1FocusIdx = -1;
-          if (!box.querySelector('.task-item')) loadTasks();
-        } catch {
-          delete el.dataset.clearing;
-          el.classList.remove('done', 'clearing');
-          if (cb) cb.textContent = '';
-          showTool('Could not clear task');
+          window.CharmNative?.haptic?.('detent');
+        } else {
+          selectPill();
         }
       };
+      if (cb) {
+        cb.onclick = async (e) => {
+          e.stopPropagation();
+          if (el.dataset.clearing) return;
+          if (!el.classList.contains('r1-focus')) {
+            selectPill();
+            return;
+          }
+          el.dataset.clearing = '1';
+          el.classList.add('done');
+          cb.textContent = '✓';
+          window.CharmNative?.haptic?.('confirm');
+          const lineNum = Number(el.dataset.line);
+          const fadeDone = new Promise(r => setTimeout(() => {
+            el.classList.add('clearing');
+            setTimeout(r, 240);
+          }, 120));
+          try {
+            await Promise.all([
+              fadeDone,
+              apiFetch('/api/heartbeat/toggle', { method: 'POST', body: JSON.stringify({ line: lineNum }) }),
+            ]);
+            el.remove();
+            r1FocusIdx = -1;
+            if (!box.querySelector('.task-item')) loadTasks();
+          } catch {
+            delete el.dataset.clearing;
+            el.classList.remove('done', 'clearing');
+            cb.textContent = '';
+            showTool('Could not clear task');
+          }
+        };
+      }
     });
   } catch { box.innerHTML = '<div class="empty">Tasks API will appear once synced.</div>'; }
 }
@@ -612,7 +628,7 @@ window.charmWheel = delta => {
 };
 window.charmSelect = () => {
   const cur = $('.r1-focus');
-  if (cur) { cur.click(); window.CharmNative?.haptic?.('confirm'); }
+  if (cur) { if (cur.classList.contains('task-item')) { (cur.querySelector('.task-box') || cur).click(); } else { cur.click(); window.CharmNative?.haptic?.('confirm'); } }
   else if (!stageCard.hidden) { closeStageCard(); window.CharmNative?.haptic?.('confirm'); }
 };
 window.charmWake = () => { if (!ws || ws.readyState > 1) connect(); };
