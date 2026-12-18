@@ -73,11 +73,12 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().setDecorFitsSystemWindows(false);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         // Gate WebView remote debugging strictly to debuggable builds.
         boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         WebView.setWebContentsDebuggingEnabled(debuggable);
         web = new WebView(this);
-        web.setBackgroundColor(Color.parseColor("#070912"));
+        web.setBackgroundColor(Color.parseColor("#04060c"));
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -109,6 +110,14 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activeInstance = this;
+        goImmersive();
+    }
+
+    public void onPttEnded() {
+        runOnUiThread(() -> {
+            handler.removeCallbacks(startPtt);
+            pttActive = false;
+        });
     }
 
     @Override
@@ -190,6 +199,17 @@ public class MainActivity extends Activity {
                     js("window.charmWheel && window.charmWheel(" + (code == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1) + ")");
                     Haptics.play(this, "detent");
                 }
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    int dir = (code == KeyEvent.KEYCODE_VOLUME_UP) ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER;
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI);
+                }
+                Haptics.play(this, "detent");
             }
             return true;
         }

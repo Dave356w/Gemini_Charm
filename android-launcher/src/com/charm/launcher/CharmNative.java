@@ -19,6 +19,7 @@ public class CharmNative {
     @JavascriptInterface public String getToken() { return CharmConfig.TOKEN; }
     @JavascriptInterface public boolean isNative() { return true; }
     @JavascriptInterface public void haptic(String type) { Haptics.play(act, type); }
+    @JavascriptInterface public void onPttEnded() { act.onPttEnded(); }
 
     @JavascriptInterface public void handleAction(String json) {
         try {

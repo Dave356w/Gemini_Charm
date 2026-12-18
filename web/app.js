@@ -342,7 +342,7 @@ function scheduleReconnect() {
   retryTimer = setTimeout(() => { retryMs = Math.min(retryMs * 1.5, 10000); connect(); }, retryMs);
 }
 function disconnect(reason = 'Reconnecting…') {
-  held = false; clearTimeout(timer); clearTimeout(readyTimer); clearTimeout(fadeTimer);
+  held = false; window.CharmNative?.onPttEnded?.(); clearTimeout(timer); clearTimeout(readyTimer); clearTimeout(fadeTimer);
   stopMic(); node?.disconnect(); node = null;
   confirmOverlay.hidden = true; pendingConfirmId = null;
   if (ws?.readyState === 1) { try { ws.send('{"type":"sleep"}'); } catch {} }
@@ -464,6 +464,7 @@ async function press() {
 }
 function release() {
   held = false;
+  window.CharmNative?.onPttEnded?.();
   if (phase !== 'talk') return;
   clearTimeout(timer);
   setState('waiting', 'THINKING', '');

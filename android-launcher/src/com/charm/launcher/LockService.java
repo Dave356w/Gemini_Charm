@@ -145,13 +145,31 @@ public class LockService extends AccessibilityService implements SensorEventList
             }
             return super.onKeyEvent(e);
         }
-        // AirPods single-squeeze toggles PTT when Charm is in the foreground
-        if ("com.charm.launcher".equals(fgPkg)
-                && (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_HEADSETHOOK)) {
-            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
-                MainActivity.togglePttFromRemote();
+        // AirPods controls when Charm is in the foreground:
+        // single-squeeze -> PTT toggle; double/triple-squeeze or BT volume -> media volume
+        if ("com.charm.launcher".equals(fgPkg)) {
+            if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_HEADSETHOOK) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+                    MainActivity.togglePttFromRemote();
+                }
+                return true;
             }
-            return true;
+            if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                    || code == KeyEvent.KEYCODE_MEDIA_NEXT || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                    if (am != null) {
+                        boolean up = (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_MEDIA_NEXT);
+                        am.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                            AudioManager.FLAG_SHOW_UI
+                        );
+                    }
+                    Haptics.play(this, "detent");
+                }
+                return true;
+            }
         }
         if (isMediaAppForeground() && (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
             if (e.getAction() == KeyEvent.ACTION_DOWN) {
