@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import hmac
 import io
 import os
@@ -202,6 +203,87 @@ def api_memory(req: Request):
     return {"memory": "\n\n".join(chunks), "daily": daily}
 
 
+@app.get("/api/watches")
+def api_watches(req: Request):
+    _require_bearer(req, TOKEN)
+    return {"watches": fts.list_watches(active_only=False)}
+
+
+def _check_watch_sync(api_key: str, title: str, query: str) -> tuple[str, str]:
+    from google.genai import types as gt
+    fast_model = os.getenv("CHARM_FAST_MODEL", "gemini-4-hydrogen")
+    client = genai.Client(api_key=api_key)
+    prompt = (
+        f"Check live status for: {title} ({query}).\n"
+        "Return ONLY valid JSON with two keys:\n"
+        '  "fingerprint_key": a short uppercase canonical state token ignoring timestamps/wording jitter '
+        '(e.g. "AA2834|ON_TIME|12:12PM|GATE_C14" or "DELAYED|1:05PM"),\n'
+        '  "summary": a crisp 1-2 sentence factual status update.'
+    )
+    resp = client.models.generate_content(
+        model=fast_model,
+        contents=prompt,
+        config=gt.GenerateContentConfig(
+            tools=[gt.Tool(google_search=gt.GoogleSearch())],
+            temperature=0.0,
+        ),
+    )
+    raw = (resp.text or "").strip()
+    m = re.search(r"\{.*\}", raw, re.S)
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            fp_key = str(obj.get("fingerprint_key") or "").strip().upper()
+            summary = str(obj.get("summary") or "").strip()
+            if fp_key and summary:
+                return hashlib.sha256(fp_key.encode()).hexdigest()[:16], summary
+        except Exception:
+            pass
+    clean = re.sub(r"\s+", " ", raw).strip()[:280]
+    return hashlib.sha256(clean.lower().encode()).hexdigest()[:16], clean
+
+
+@app.post("/cron/watch")
+async def cron_watch(req: Request, background_tasks: BackgroundTasks):
+    cron_secret = (os.getenv("CRON_SECRET") or "").strip()
+    if not cron_secret:
+        raise HTTPException(503, "CRON_SECRET not configured")
+    _require_bearer(req, cron_secret)
+    if not KEY:
+        raise HTTPException(503, "Gemini key missing")
+
+    watches = fts.list_watches(active_only=True)
+    alerts = 0
+    results = []
+    for w in watches:
+        try:
+            fp, summary = await asyncio.to_thread(_check_watch_sync, KEY, w["title"], w["query"])
+        except Exception as e:
+            results.append({"id": w["id"], "error": str(e)})
+            continue
+        changed = bool(fp and fp != w["last_fingerprint"])
+        fts.update_watch_check(w["id"], fp, summary)
+        if changed:
+            alerts += 1
+            try:
+                fts.add_heartbeat_item(f"[WATCH] {w['title']}: {summary[:160]}", "Watch", DEFAULT_TZ)
+            except Exception as e:
+                print("watch heartbeat error:", e)
+            await _broadcast_ws({
+                "type": "stage_card",
+                "kind": "search",
+                "model": "hydrogen",
+                "title": f"Watch · {w['title']}",
+                "subtitle": "Status changed",
+                "body": summary,
+            })
+            await _broadcast_ws({"type": "state_dirty", "area": "heartbeat"})
+        results.append({"id": w["id"], "changed": changed})
+    if alerts:
+        background_tasks.add_task(drive_sync.sync_drive_now)
+    return {"checked": len(watches), "alerts": alerts, "results": results}
+
+
 @app.post("/cron/dream")
 async def cron_dream(req: Request):
     cron_secret = (os.getenv("CRON_SECRET") or "").strip()
@@ -224,6 +306,18 @@ async def cron_dream(req: Request):
     marker.write_text(datetime.now(ZoneInfo(tz)).isoformat() + "\n", encoding="utf-8")
     await drive_sync.sync_drive_now(timeout=60.0)
     return {"status": "ok", "date": today}
+
+
+@app.get("/api/jobs")
+def api_jobs(req: Request):
+    _require_bearer(req, TOKEN)
+    return {"jobs": fts.list_recent_jobs(limit=25)}
+
+
+@app.get("/api/approvals")
+def api_approvals(req: Request):
+    _require_bearer(req, TOKEN)
+    return {"approvals": fts.list_recent_approvals(limit=30)}
 
 
 @app.post("/api/worker/complete")
@@ -252,6 +346,11 @@ async def worker_complete(req: Request, background_tasks: BackgroundTasks):
         f"summary: {json.dumps(summary)}\n---\n\n{markdown}\n",
         encoding="utf-8",
     )
+
+    try:
+        fts.record_job_completed(task_id, status, title, summary, out_path.name, email_derived)
+    except Exception as e:
+        print("worker job db log error:", e)
 
     try:
         fts.add_heartbeat_item(f"[{status.upper()}] {title} — {summary[:140]} (outputs/{out_path.name})", "Worker", DEFAULT_TZ)

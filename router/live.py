@@ -7,21 +7,76 @@ from contextlib import AsyncExitStack
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from google import genai
 from google.genai import types as t
 
 from storage import fts
-from storage.paths import DEFAULT_TZ, ROOT, resolve_tz
+from storage.paths import DEFAULT_TZ, ROOT, WS, resolve_tz
 from tools.registry import MEMORY_TOOLS, dispatch_tool_call
 
 LIVE_MODEL = os.getenv("LIVE_MODEL", "gemini-4-live")
+COMPACT_MODEL = os.getenv("CHARM_FAST_MODEL", "gemini-4-hydrogen")
 LIMIT = 32000 * 60
+COMPACT_CHAR_THRESHOLD = 12000
+KEEP_RECENT_TURNS = 6
+MAX_TOOLS_PER_TURN = 6
+CHECKPOINT_FILE = WS / "state" / "session_checkpoint.md"
+
+
+def _load_recent_checkpoint(max_age_s: int = 21600) -> str:
+    try:
+        if CHECKPOINT_FILE.exists():
+            age = datetime.now().timestamp() - CHECKPOINT_FILE.stat().st_mtime
+            if age <= max_age_s:
+                return CHECKPOINT_FILE.read_text(encoding="utf-8").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _compact_turns_sync(api_key: str, prior_cp: str, turns: list[tuple[str, str]]) -> str:
+    transcript = "\n".join(f"{r}: {txt}" for r, txt in turns)
+    prompt = (
+        "Compact this voice session history into a tight structured checkpoint (max 12 bullets). "
+        "MUST preserve verbatim: exact IDs, flight/confirmation codes, dates, times, amounts, repo/file paths, "
+        "open decisions, and negative constraints ('do not...', 'skip...'). Omit small talk.\n\n"
+        + (f"--- PRIOR CHECKPOINT ---\n{prior_cp}\n\n" if prior_cp else "")
+        + f"--- OLDER TURNS ---\n{transcript}\n"
+    )
+    client = genai.Client(api_key=api_key)
+    resp = client.models.generate_content(model=COMPACT_MODEL, contents=prompt)
+    return (resp.text or "").strip()
+
+
+async def _maybe_compact_history(state: dict, api_key: str) -> None:
+    if not api_key or state.get("compacting"):
+        return
+    hist = state.get("history") or []
+    if len(hist) <= KEEP_RECENT_TURNS:
+        return
+    if sum(len(txt) for _, txt in hist) < COMPACT_CHAR_THRESHOLD:
+        return
+    state["compacting"] = True
+    older = hist[:-KEEP_RECENT_TURNS]
+    state["history"] = hist[-KEEP_RECENT_TURNS:]
+    try:
+        cp = await asyncio.to_thread(_compact_turns_sync, api_key, state.get("checkpoint", ""), older)
+        if cp:
+            state["checkpoint"] = cp
+            CHECKPOINT_FILE.parent.mkdir(parents=True, exist_ok=True)
+            CHECKPOINT_FILE.write_text(cp + "\n", encoding="utf-8")
+            print(f"[compact] updated session checkpoint ({len(cp)} chars)")
+    except Exception as e:
+        print("[compact] error:", e)
+    finally:
+        state["compacting"] = False
 
 
 def _resolve_tz(tz_name: str | None) -> str:
     return resolve_tz(tz_name)
 
 
-def build_live_config(handle, tz_name: str = DEFAULT_TZ):
+def build_live_config(handle, tz_name: str = DEFAULT_TZ, checkpoint: str = ""):
     tz = _resolve_tz(tz_name)
     base_soul = (ROOT / "SOUL.md").read_text(encoding="utf-8") if (ROOT / "SOUL.md").exists() else ""
     now_local = datetime.now(ZoneInfo(tz))
@@ -33,7 +88,7 @@ def build_live_config(handle, tz_name: str = DEFAULT_TZ):
     sys_prompt = fts.build_system_instruction(
         base_soul,
         tz_name=tz,
-        live_header="## Live Device Context\n" + time_anchor,
+        live_header="## Live Device Context\n" + time_anchor + (f"\n\n## Session Checkpoint (Compacted)\n{checkpoint}" if checkpoint else ""),
     )
     return t.LiveConnectConfig(
         response_modalities=["AUDIO"],
@@ -61,6 +116,7 @@ def echo(pcm: bytes) -> bytes:
 
 async def receive_turn(ws, session, state: dict, api_key: str, sync_fn):
     heard = False
+    tool_steps = 0
     chunks = {"you": [], "charm": []}
     async for msg in session.receive():
         update = msg.session_resumption_update
@@ -73,6 +129,13 @@ async def receive_turn(ws, session, state: dict, api_key: str, sync_fn):
         if msg.tool_call and msg.tool_call.function_calls:
             responses = []
             for fc in msg.tool_call.function_calls:
+                tool_steps += 1
+                if tool_steps > MAX_TOOLS_PER_TURN:
+                    responses.append(t.FunctionResponse(
+                        id=fc.id, name=fc.name,
+                        response={"error": f"Per-turn tool budget ({MAX_TOOLS_PER_TURN}) reached; summarize what you have."},
+                    ))
+                    continue
                 resp = await dispatch_tool_call(fc, ws, state, api_key, sync_fn)
                 responses.append(resp)
             if responses:
@@ -99,11 +162,13 @@ async def receive_turn(ws, session, state: dict, api_key: str, sync_fn):
                     try:
                         path = await asyncio.to_thread(fts.log_turn, label, text, "live", state.get("tz"))
                         state["logged"] = True
+                        state.setdefault("history", []).append((label, text))
                         print(f"[memory] logged {label} -> {path.name}")
                     except Exception as e:
                         print("Memory log error:", e)
             if not heard:
                 await ws.send_json({"type": "empty_turn"})
+            asyncio.create_task(_maybe_compact_history(state, api_key))
             state["phase"] = "idle"
             await ws.send_json({"type": "done"})
             return
@@ -112,7 +177,7 @@ async def receive_turn(ws, session, state: dict, api_key: str, sync_fn):
 
 async def bridge(ws, live, api_key: str, sync_fn, tz_name: str = DEFAULT_TZ):
     tz = _resolve_tz(tz_name)
-    state = {"phase": "idle", "handle": None, "renew": True, "tz": tz}
+    state = {"phase": "idle", "handle": None, "renew": True, "tz": tz, "history": [], "checkpoint": _load_recent_checkpoint()}
     pending = asyncio.create_task(ws.receive())
     listener = None
     recording = bytearray()
@@ -121,7 +186,7 @@ async def bridge(ws, live, api_key: str, sync_fn, tz_name: str = DEFAULT_TZ):
             async with AsyncExitStack() as stack:
                 if live:
                     session = await stack.enter_async_context(
-                        live.connect(model=LIVE_MODEL, config=build_live_config(state["handle"], tz))
+                        live.connect(model=LIVE_MODEL, config=build_live_config(state["handle"], tz, state.get("checkpoint", "")))
                     )
                     state["renew"] = False
                 await ws.send_json({"type": "ready", "mode": LIVE_MODEL if live else "Loopback", "tz": tz})

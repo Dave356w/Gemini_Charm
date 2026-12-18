@@ -18,6 +18,7 @@ CORE_PROMPT_PAIRS = (
     ("core/persona.md", "SOUL.md"),
     ("core/profile.md", "USER.md"),
     ("core/preferences.md", None),
+    ("memory/people/INDEX.md", None),
     ("memory/facts.md", "MEMORY.md"),
     ("memory/projects.md", None),
 )
@@ -47,6 +48,39 @@ def init_db() -> sqlite3.Connection:
             session_id TEXT NOT NULL,
             role TEXT NOT NULL,
             text TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS jobs (
+            task_id TEXT PRIMARY KEY,
+            goal TEXT NOT NULL,
+            mode TEXT NOT NULL DEFAULT 'readonly',
+            repo_hint TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'dispatched',
+            execution TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            output_file TEXT NOT NULL DEFAULT '',
+            email_derived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS approvals (
+            id TEXT PRIMARY KEY,
+            badge TEXT NOT NULL,
+            title TEXT NOT NULL,
+            subtitle TEXT NOT NULL DEFAULT '',
+            details TEXT NOT NULL DEFAULT '',
+            decision TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS watches (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            query TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            last_fingerprint TEXT NOT NULL DEFAULT '',
+            last_summary TEXT NOT NULL DEFAULT '',
+            last_checked_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
         );
         CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts
         USING fts5(rel_path, content);
@@ -397,3 +431,155 @@ def update_card_state(key: str, payload: dict) -> None:
     data = load_cards_state()
     data[key] = payload
     st.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def record_job_dispatched(task_id: str, goal: str, mode: str = "readonly", repo_hint: str = "", execution: str = "") -> None:
+    if not task_id:
+        return
+    now = datetime.now(timezone.utc).isoformat()
+    conn = init_db()
+    try:
+        conn.execute(
+            """INSERT OR REPLACE INTO jobs
+               (task_id, goal, mode, repo_hint, status, execution, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'dispatched', ?, ?, ?)""",
+            (task_id, goal[:1000], mode[:24], repo_hint[:120], execution[:240], now, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def record_job_completed(
+    task_id: str, status: str, title: str, summary: str, output_file: str, email_derived: bool = False
+) -> None:
+    if not task_id:
+        return
+    now = datetime.now(timezone.utc).isoformat()
+    conn = init_db()
+    try:
+        cur = conn.execute(
+            """UPDATE jobs
+               SET status=?, title=?, summary=?, output_file=?, email_derived=?, updated_at=?
+               WHERE task_id=?""",
+            (status[:32], title[:200], summary[:500], output_file[:200], int(bool(email_derived)), now, task_id),
+        )
+        if cur.rowcount == 0:
+            conn.execute(
+                """INSERT INTO jobs
+                   (task_id, goal, mode, repo_hint, status, execution, title, summary, output_file, email_derived, created_at, updated_at)
+                   VALUES (?, '', 'readonly', '', ?, '', ?, ?, ?, ?, ?, ?)""",
+                (task_id, status[:32], title[:200], summary[:500], output_file[:200], int(bool(email_derived)), now, now),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_recent_jobs(limit: int = 20) -> list[dict]:
+    conn = init_db()
+    try:
+        rows = conn.execute(
+            """SELECT task_id, goal, mode, repo_hint, status, execution, title, summary, output_file, email_derived, created_at, updated_at
+               FROM jobs ORDER BY updated_at DESC LIMIT ?""",
+            (max(1, min(int(limit), 100)),),
+        ).fetchall()
+        keys = ["task_id", "goal", "mode", "repo_hint", "status", "execution", "title", "summary", "output_file", "email_derived", "created_at", "updated_at"]
+        return [dict(zip(keys, r)) for r in rows]
+    finally:
+        conn.close()
+
+
+def record_approval(cid: str, badge: str, title: str, subtitle: str, details: str, decision: str) -> None:
+    if not cid:
+        return
+    now = datetime.now(timezone.utc).isoformat()
+    conn = init_db()
+    try:
+        conn.execute(
+            """INSERT OR REPLACE INTO approvals (id, badge, title, subtitle, details, decision, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (cid[:32], badge[:64], title[:160], subtitle[:160], details[:400], decision[:24], now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_recent_approvals(limit: int = 30) -> list[dict]:
+    conn = init_db()
+    try:
+        rows = conn.execute(
+            """SELECT id, badge, title, subtitle, details, decision, created_at
+               FROM approvals ORDER BY created_at DESC LIMIT ?""",
+            (max(1, min(int(limit), 100)),),
+        ).fetchall()
+        keys = ["id", "badge", "title", "subtitle", "details", "decision", "created_at"]
+        return [dict(zip(keys, r)) for r in rows]
+    finally:
+        conn.close()
+
+
+def upsert_watch(title: str, query: str) -> dict:
+    title = (title or "").strip()[:120] or "Watch"
+    query = (query or title).strip()[:300]
+    wid = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:48] or "watch"
+    now = datetime.now(timezone.utc).isoformat()
+    conn = init_db()
+    try:
+        conn.execute(
+            """INSERT INTO watches (id, title, query, active, last_fingerprint, last_summary, last_checked_at, created_at)
+               VALUES (?, ?, ?, 1, '', '', '', ?)
+               ON CONFLICT(id) DO UPDATE SET title=excluded.title, query=excluded.query, active=1""",
+            (wid, title, query, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"id": wid, "title": title, "query": query, "active": True}
+
+
+def list_watches(active_only: bool = True) -> list[dict]:
+    conn = init_db()
+    try:
+        sql = (
+            "SELECT id, title, query, active, last_fingerprint, last_summary, last_checked_at, created_at "
+            "FROM watches " + ("WHERE active=1 " if active_only else "") + "ORDER BY created_at DESC"
+        )
+        rows = conn.execute(sql).fetchall()
+        keys = ["id", "title", "query", "active", "last_fingerprint", "last_summary", "last_checked_at", "created_at"]
+        return [dict(zip(keys, r)) for r in rows]
+    finally:
+        conn.close()
+
+
+def clear_watch(target: str) -> int:
+    q = (target or "").strip().lower()
+    if not q:
+        return 0
+    conn = init_db()
+    try:
+        if q in {"all", "*"}:
+            cur = conn.execute("UPDATE watches SET active=0 WHERE active=1")
+        else:
+            cur = conn.execute(
+                "UPDATE watches SET active=0 WHERE active=1 AND (lower(id)=? OR lower(title) LIKE ?)",
+                (q, f"%{q}%"),
+            )
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
+
+
+def update_watch_check(watch_id: str, fingerprint: str, summary: str) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    conn = init_db()
+    try:
+        conn.execute(
+            "UPDATE watches SET last_fingerprint=?, last_summary=?, last_checked_at=? WHERE id=?",
+            (fingerprint[:64], summary[:500], now, watch_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()

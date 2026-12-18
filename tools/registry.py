@@ -237,6 +237,32 @@ MEMORY_TOOLS = [
                     required=["goal"],
                 ),
             ),
+            t.FunctionDeclaration(
+                name="set_watch",
+                description=(
+                    "Create or update a proactive background watch (e.g. flight status, schedule, or event) "
+                    "stored in SQLite. Alerts the R1 only when status changes (silence-on-no-change)."
+                ),
+                parameters=t.Schema(
+                    type=t.Type.OBJECT,
+                    properties={
+                        "title": t.Schema(type=t.Type.STRING, description="Short watch name, e.g. 'Flight AA 2834'."),
+                        "query": t.Schema(type=t.Type.STRING, description="Exact live search query to monitor, e.g. 'American Airlines flight AA 2834 DFW to SJC status Dec 18 2026'."),
+                    },
+                    required=["title", "query"],
+                ),
+            ),
+            t.FunctionDeclaration(
+                name="clear_watch",
+                description="Deactivate an active proactive watch by title/id, or pass 'all' to clear all watches.",
+                parameters=t.Schema(
+                    type=t.Type.OBJECT,
+                    properties={
+                        "target": t.Schema(type=t.Type.STRING, description="Watch title/id to stop, or 'all'."),
+                    },
+                    required=["target"],
+                ),
+            ),
         ]
     )
 ]
@@ -259,9 +285,18 @@ async def _request_tier2_approval(
     })
     try:
         await asyncio.wait_for(ev.wait(), timeout=timeout)
-        return bool(confs.get(cid, {}).get("approved", False))
+        ok = bool(confs.get(cid, {}).get("approved", False))
+        try:
+            fts.record_approval(cid, badge, title, subtitle, details, "approved" if ok else "denied")
+        except Exception as e:
+            print("approval log error:", e)
+        return ok
     except asyncio.TimeoutError:
         await ws.send_json({"type": "confirm_dismiss", "id": cid})
+        try:
+            fts.record_approval(cid, badge, title, subtitle, details, "timeout")
+        except Exception as e:
+            print("approval log error:", e)
         return False
     finally:
         confs.pop(cid, None)
@@ -610,6 +645,25 @@ async def dispatch_tool_call(fc, ws, state: dict, api_key: str, sync_fn) -> t.Fu
                 )
         await ws.send_json({"type": "tool", "name": "Dispatching worker", "query": goal[:36]})
         res = await dispatch_worker_job_async(goal=goal, mode=mode, repo_hint=repo_hint)
+        if res.get("ok"):
+            try:
+                fts.record_job_dispatched(res.get("task_id", ""), goal, mode, repo_hint, res.get("execution", ""))
+            except Exception as e:
+                print("job dispatch log error:", e)
         return t.FunctionResponse(id=fc.id, name=name, response=res)
+
+    if name == "set_watch":
+        title = str(args.get("title") or "").strip()
+        query = str(args.get("query") or title).strip()
+        print(f"[tool] set_watch({title!r}, {query!r})")
+        await ws.send_json({"type": "tool", "name": "Setting watch", "query": title[:36]})
+        w = await asyncio.to_thread(fts.upsert_watch, title, query)
+        return t.FunctionResponse(id=fc.id, name=name, response={"ok": True, "watch": w})
+
+    if name == "clear_watch":
+        target = str(args.get("target") or "").strip()
+        print(f"[tool] clear_watch({target!r})")
+        n = await asyncio.to_thread(fts.clear_watch, target)
+        return t.FunctionResponse(id=fc.id, name=name, response={"ok": True, "cleared": n})
 
     return t.FunctionResponse(id=fc.id, name=name, response={"error": f"Unknown tool: {name}"})
