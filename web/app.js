@@ -453,6 +453,7 @@ function release() {
 let camBusy = false;
 async function toggleCamera() {
   if (camBusy) return;
+  clearTimeout(camCloseTimer);
   camBusy = true;
   try {
     if (camStream) {
@@ -496,28 +497,33 @@ visionVideo.onclick = async e => {
 };
 
 window.charmCaptureVision = async () => {
-  if (!ws || ws.readyState !== 1) return;
+  if (!ws || ws.readyState !== 1 || camBusy) return;
   clearTimeout(camCloseTimer);
-  const wasOpen = !!camStream;
-  if (!wasOpen) {
-    showTool('Rotating camera… hold steady');
-    try {
-      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: camFacing, width: { ideal: 640 } }, audio: false });
-      visionVideo.srcObject = camStream; visionBox.classList.add('active'); camBtn.classList.add('active');
-    } catch { showTool('Camera unavailable'); return; }
-    await new Promise(r => {
-      const chk = () => { if (visionVideo.readyState >= 2 && visionVideo.videoWidth > 0) r(); else setTimeout(chk, 100); };
-      chk(); setTimeout(r, 2500);
-    });
-    await new Promise(r => setTimeout(r, 1500));
+  camBusy = true;
+  try {
+    const wasOpen = !!camStream;
+    if (!wasOpen) {
+      showTool('Rotating camera… hold steady');
+      try {
+        camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: camFacing, width: { ideal: 640 } }, audio: false });
+        visionVideo.srcObject = camStream; visionBox.classList.add('active'); camBtn.classList.add('active');
+      } catch { showTool('Camera unavailable'); return; }
+      await new Promise(r => {
+        const chk = () => { if (visionVideo.readyState >= 2 && visionVideo.videoWidth > 0) r(); else setTimeout(chk, 100); };
+        chk(); setTimeout(r, 2500);
+      });
+      await new Promise(r => setTimeout(r, 1500));
+    }
+    const c = document.createElement('canvas');
+    c.width = 640; c.height = Math.round((visionVideo.videoHeight / (visionVideo.videoWidth || 1)) * 640) || 480;
+    c.getContext('2d').drawImage(visionVideo, 0, 0, c.width, c.height);
+    window.CharmNative?.haptic?.('shutter');
+    ws.send(JSON.stringify({ type: 'vision_jpeg', data: c.toDataURL('image/jpeg', 0.82).split(',')[1] }));
+    showTool('Captured view');
+    if (!wasOpen) camCloseTimer = setTimeout(() => { if (camStream) toggleCamera(); }, 4000);
+  } finally {
+    camBusy = false;
   }
-  const c = document.createElement('canvas');
-  c.width = 640; c.height = Math.round((visionVideo.videoHeight / (visionVideo.videoWidth || 1)) * 640) || 480;
-  c.getContext('2d').drawImage(visionVideo, 0, 0, c.width, c.height);
-  window.CharmNative?.haptic?.('shutter');
-  ws.send(JSON.stringify({ type: 'vision_jpeg', data: c.toDataURL('image/jpeg', 0.82).split(',')[1] }));
-  showTool('Captured view');
-  if (!wasOpen) camCloseTimer = setTimeout(() => { if (camStream) toggleCamera(); }, 4000);
 };
 
 /* ---------- R1 Hardware Wheel & Side-Button Hooks ---------- */
@@ -527,7 +533,7 @@ function getFocusables() {
   if (!stageCard.hidden) return Array.from(stageCard.querySelectorAll('#stageClose, a[href]')).filter(el => el.offsetParent !== null);
   const panel = $(`#panel-${activeTab}`);
   const items = [
-    ...(panel ? panel.querySelectorAll('button:not([hidden]):not(#talk), .task-item') : []),
+    ...(panel ? panel.querySelectorAll('button:not([hidden]):not(#talk), .task-item, .job-item') : []),
     ...$$('.tab'),
   ];
   return items.filter(el => el.offsetParent !== null);
@@ -559,7 +565,11 @@ window.charmSelect = () => {
 window.charmWake = () => { if (!ws || ws.readyState > 1) connect(); };
 
 /* ---------- Desktop & Lifecycle Events ---------- */
-modelPill.onclick = () => connect();
+modelPill.onclick = () => {
+  retryMs = 2000;
+  if (ws && ws.readyState <= 1) disconnect('Reconnecting…');
+  connect();
+};
 orbWrap.onclick = () => { if (phase === 'off') connect(); };
 talk.onpointerdown = e => { if (e.button === 0) { talk.setPointerCapture(e.pointerId); press(); } };
 talk.onpointerup = talk.onpointercancel = talk.onlostpointercapture = release;
