@@ -53,6 +53,9 @@ MAX_STEPS = int(os.environ.get("WORKER_MAX_STEPS", "12"))
 CMD_TIMEOUT_S = int(os.environ.get("WORKER_CMD_TIMEOUT_S", "45"))
 # Keep this ~60s below the job's --task-timeout so the callback can still go out.
 DEADLINE_S = int(os.environ.get("WORKER_DEADLINE_S", "540"))
+# Smoke tests: print the report to the job log instead of calling gemini-charm
+# (whose /api/worker/complete may not exist yet).
+DRY_RUN = os.environ.get("WORKER_DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
 WORKDIR = Path(os.environ.get("WORKDIR", "/tmp/work"))
 
 # Cloud Run sets CLOUD_RUN_EXECUTION per execution; it is the same across callback
@@ -324,6 +327,14 @@ def run_agent() -> tuple[str, str, str]:
 
 def notify_charm(status: str, title: str, summary: str, markdown_body: str) -> None:
     import requests
+
+    if DRY_RUN:
+        print(f"[DRY_RUN] status={status} email_derived={_EMAIL_TAINTED}")
+        print(f"[DRY_RUN] TITLE: {_redact(title)}")
+        print(f"[DRY_RUN] SUMMARY: {_redact(summary)}")
+        print(_redact(markdown_body))
+        print("[DRY_RUN] callback skipped")
+        return
 
     payload = {
         "task_id": TASK_ID,
