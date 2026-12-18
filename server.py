@@ -9,7 +9,8 @@ import wave
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+import json
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from google import genai
 
@@ -22,7 +23,19 @@ KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
 LIMIT = 32000 * 60
 
 ensure_workspace()
-app = FastAPI(title="Gemini Charm v7.0")
+app = FastAPI(title="Gemini Charm v7.4")
+_ACTIVE_WS: set[WebSocket] = set()
+
+
+async def _broadcast_ws(msg: dict) -> None:
+    dead = []
+    for client_ws in list(_ACTIVE_WS):
+        try:
+            await client_ws.send_json(msg)
+        except Exception:
+            dead.append(client_ws)
+    for client_ws in dead:
+        _ACTIVE_WS.discard(client_ws)
 
 
 def _require_bearer(req: Request, expected: str) -> None:
@@ -213,6 +226,53 @@ async def cron_dream(req: Request):
     return {"status": "ok", "date": today}
 
 
+@app.post("/api/worker/complete")
+async def worker_complete(req: Request, background_tasks: BackgroundTasks):
+    if not (os.getenv("CHARM_TOKEN") or "").strip():
+        raise HTTPException(503, "CHARM_TOKEN not configured")
+    _require_bearer(req, TOKEN)
+    data = await req.json()
+    task_id = re.sub(r"[^A-Za-z0-9_-]+", "-", str(data.get("task_id", "task")))[:64] or "task"
+    title = str(data.get("title", task_id)).strip()[:200] or task_id
+    summary = str(data.get("summary", "")).strip()[:500]
+    markdown = str(data.get("markdown", ""))[:200_000]
+    status = str(data.get("status", "done")).strip()[:32] or "done"
+    email_derived = bool(data.get("email_derived", False))
+
+    now_local = datetime.now(ZoneInfo(DEFAULT_TZ))
+    created = now_local.isoformat()
+    stamp = now_local.strftime("%Y%m%d-%H%M%S")
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "report"
+    out_dir = WS / "outputs"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{stamp}-{slug}-{task_id}.md"
+    out_path.write_text(
+        f"---\ntitle: {json.dumps(title)}\ncreated: {created}\nstatus: {json.dumps(status)}\n"
+        f"task_id: {json.dumps(task_id)}\nemail_derived: {json.dumps(email_derived)}\n"
+        f"summary: {json.dumps(summary)}\n---\n\n{markdown}\n",
+        encoding="utf-8",
+    )
+
+    try:
+        fts.add_heartbeat_item(f"[{status.upper()}] {title} — {summary[:140]} (outputs/{out_path.name})", "Worker", DEFAULT_TZ)
+    except Exception as e:
+        print("worker heartbeat append error:", e)
+
+    await _broadcast_ws({
+        "type": "stage_card",
+        "kind": "output",
+        "model": "neon",
+        "title": title,
+        "subtitle": f"outputs/{out_path.name}",
+        "slug": out_path.stem,
+        "body": summary or markdown[:600],
+    })
+    await _broadcast_ws({"type": "state_dirty", "area": "outputs"})
+    await _broadcast_ws({"type": "state_dirty", "area": "heartbeat"})
+    background_tasks.add_task(drive_sync.sync_drive_now)
+    return {"ok": True, "file": out_path.name}
+
+
 @app.websocket("/ws")
 async def socket(ws: WebSocket):
     protocols = ws.scope["subprotocols"]
@@ -222,6 +282,7 @@ async def socket(ws: WebSocket):
     if not browser and not _authorized_ws(ws):
         return await ws.close(code=1008)
     await ws.accept(subprotocol="charm" if browser else None)
+    _ACTIVE_WS.add(ws)
     client_tz = resolve_tz(ws.query_params.get("tz") or DEFAULT_TZ)
     try:
         if KEY:
@@ -237,6 +298,8 @@ async def socket(ws: WebSocket):
         safe_msg = re.sub(r"([?&]key=)[^&\s'\x22]+", r"\1REDACTED", str(getattr(error, "message", "") or error))
         print("Relay error:", type(error).__name__, getattr(error, "code", ""), getattr(error, "status", ""), safe_msg)
         await ws.close(code=1011, reason="Check Gemini key, model and network")
+    finally:
+        _ACTIVE_WS.discard(ws)
 
 
 if __name__ == "__main__":

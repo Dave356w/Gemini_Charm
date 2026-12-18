@@ -1,4 +1,5 @@
 import asyncio
+from tools.agent_worker import dispatch_worker_job_async
 import base64
 import secrets
 import urllib.parse
@@ -216,6 +217,24 @@ MEMORY_TOOLS = [
                         "percent": t.Schema(type=t.Type.INTEGER, description="Target volume percentage from 0 to 100."),
                     },
                     required=["percent"],
+                ),
+            ),
+            t.FunctionDeclaration(
+                name="dispatch_agent_task",
+                description=(
+                    "Dispatch a long-running background task to the sandboxed charm-worker Cloud Run Job "
+                    "(shell, git, GitHub API, web fetch, read-only Calendar/Tasks/Gmail). Returns immediately "
+                    "so voice audio does not stall; report posts to TASKS and Drive outputs/ when finished. "
+                    "Use mode='readonly' by default; mode='write' triggers a Tier 2 Approve/Cancel confirmation on R1."
+                ),
+                parameters=t.Schema(
+                    type=t.Type.OBJECT,
+                    properties={
+                        "goal": t.Schema(type=t.Type.STRING, description="Clear, self-contained task goal for the background worker."),
+                        "mode": t.Schema(type=t.Type.STRING, description="'readonly' (default) or 'write' (Tier 2 gated)."),
+                        "repo_hint": t.Schema(type=t.Type.STRING, description="Optional GitHub repo hint like 'Dave356w/Gemini_Charm'."),
+                    },
+                    required=["goal"],
                 ),
             ),
         ]
@@ -564,5 +583,33 @@ async def dispatch_tool_call(fc, ws, state: dict, api_key: str, sync_fn) -> t.Fu
         print(f"[tool] set_volume({pct})")
         await ws.send_json({"type": "device_action", "action": "set_volume", "percent": pct, "label": f"Volume {pct}%"})
         return t.FunctionResponse(id=fc.id, name=name, response={"status": "ok", "percent": pct})
+
+    if name == "dispatch_agent_task":
+        goal = str(args.get("goal") or "").strip()
+        mode = str(args.get("mode") or "readonly").strip().lower()
+        if mode not in {"readonly", "write"}:
+            mode = "readonly"
+        repo_hint = str(args.get("repo_hint") or "").strip()
+        print(f"[tool] dispatch_agent_task(mode={mode!r}, repo={repo_hint!r}, goal={goal[:60]!r})")
+        if not goal:
+            return t.FunctionResponse(id=fc.id, name=name, response={"ok": False, "message": "No goal given."})
+        if mode != "readonly":
+            approved = await _request_tier2_approval(
+                ws,
+                state,
+                title=f"Worker ({mode})",
+                subtitle=repo_hint or "Background Agent",
+                details=goal[:220],
+                badge="TIER 2 · WORKER",
+            )
+            if not approved:
+                return t.FunctionResponse(
+                    id=fc.id,
+                    name=name,
+                    response={"ok": False, "cancelled": True, "message": "Cancelled by user on R1."},
+                )
+        await ws.send_json({"type": "tool", "name": "Dispatching worker", "query": goal[:36]})
+        res = await dispatch_worker_job_async(goal=goal, mode=mode, repo_hint=repo_hint)
+        return t.FunctionResponse(id=fc.id, name=name, response=res)
 
     return t.FunctionResponse(id=fc.id, name=name, response={"error": f"Unknown tool: {name}"})

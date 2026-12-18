@@ -37,8 +37,10 @@ def dispatch_worker_job(goal: str, mode: str = "readonly", repo_hint: str = "") 
     goal = (goal or "").strip()
     if not goal:
         return {"ok": False, "message": "No goal given; nothing dispatched."}
+    mode = (mode or "readonly").strip().lower()
     if mode not in {"readonly", "write"}:
         mode = "readonly"
+    repo_hint = (repo_hint or "").strip()
     task_id = f"task-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     token = _get_gcp_access_token()
     url = (
