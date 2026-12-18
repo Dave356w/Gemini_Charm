@@ -230,10 +230,12 @@ gcloud iam service-accounts add-iam-policy-binding \
 ```
 
 ### 4. Smoke-test from your Chromebook (before touching `server.py`)
+`WORKER_DRY_RUN=1` prints the report to the job log instead of calling the endpoint, which doesn't exist yet.
+Step-by-step version with checks: `DEPLOY_CHECKLIST.md`.
 ```bash
 gcloud run jobs execute charm-worker \
   --region us-central1 \
-  --update-env-vars="TASK_GOAL=Check latest GitHub Actions runs on Dave356w/NFL-MODEL and summarize status" \
+  --update-env-vars="WORKER_DRY_RUN=1,TASK_GOAL=Check latest GitHub Actions runs on Dave356w/NFL-MODEL and summarize status" \
   --wait
 ```
 

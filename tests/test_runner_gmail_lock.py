@@ -84,3 +84,12 @@ def test_callback_reports_email_derived_and_execution(runner):
 def test_callback_not_email_derived_by_default(runner):
     runner.notify_charm("done", "T", "S", "body")
     assert runner._sent[-1][1]["json"]["email_derived"] is False
+
+
+def test_dry_run_prints_instead_of_calling_back(runner, monkeypatch, capsys):
+    monkeypatch.setattr(runner, "DRY_RUN", True)
+    runner.notify_charm("done", "CI status", "All green", "body text with gemini-key-123456")
+    out = capsys.readouterr().out
+    assert runner._sent == []
+    assert "[DRY_RUN] SUMMARY: All green" in out and "callback skipped" in out
+    assert "gemini-key-123456" not in out and "[REDACTED]" in out
