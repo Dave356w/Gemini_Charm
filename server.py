@@ -320,6 +320,17 @@ def api_approvals(req: Request):
     return {"approvals": fts.list_recent_approvals(limit=30)}
 
 
+_WORKER_DEDUPE = None
+
+
+def _get_worker_dedupe():
+    global _WORKER_DEDUPE
+    if _WORKER_DEDUPE is None:
+        from tools.worker_dedupe import DedupeStore
+        _WORKER_DEDUPE = DedupeStore(WS.parent / "worker_dedupe.json")
+    return _WORKER_DEDUPE
+
+
 @app.post("/api/worker/complete")
 async def worker_complete(req: Request, background_tasks: BackgroundTasks):
     if not (os.getenv("CHARM_TOKEN") or "").strip():
@@ -332,6 +343,13 @@ async def worker_complete(req: Request, background_tasks: BackgroundTasks):
     markdown = str(data.get("markdown", ""))[:200_000]
     status = str(data.get("status", "done")).strip()[:32] or "done"
     email_derived = bool(data.get("email_derived", False))
+
+    from tools.worker_dedupe import delivery_key
+    verdict = _get_worker_dedupe().check_and_record(
+        delivery_key(data), summary, status=status
+    )
+    if verdict.replay:
+        return {"ok": True, "deduped": "replay"}
 
     now_local = datetime.now(ZoneInfo(DEFAULT_TZ))
     created = now_local.isoformat()
@@ -357,19 +375,23 @@ async def worker_complete(req: Request, background_tasks: BackgroundTasks):
     except Exception as e:
         print("worker heartbeat append error:", e)
 
-    await _broadcast_ws({
-        "type": "stage_card",
-        "kind": "output",
-        "model": "neon",
-        "title": title,
-        "subtitle": f"outputs/{out_path.name}",
-        "slug": out_path.stem,
-        "body": summary or markdown[:600],
-    })
+    if verdict.push:
+        await _broadcast_ws({
+            "type": "stage_card",
+            "kind": "output",
+            "model": "neon",
+            "title": title,
+            "subtitle": f"outputs/{out_path.name}",
+            "slug": out_path.stem,
+            "body": summary or markdown[:600],
+        })
     await _broadcast_ws({"type": "state_dirty", "area": "outputs"})
     await _broadcast_ws({"type": "state_dirty", "area": "heartbeat"})
     background_tasks.add_task(drive_sync.sync_drive_now)
-    return {"ok": True, "file": out_path.name}
+    resp = {"ok": True, "file": out_path.name, "pushed": verdict.push}
+    if verdict.repeat_content:
+        resp["deduped"] = "repeat_content"
+    return resp
 
 
 @app.websocket("/ws")

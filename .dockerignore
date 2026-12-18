@@ -12,3 +12,12 @@ gemini_charm_simulator.html
 *.jpg
 android-launcher/
 backup/
+tests/
+scripts/
+worker/
+push_charm_upgrade.py
+test_relay.py
+patch_*.py
+*.md
+*.zip
+**/local.properties

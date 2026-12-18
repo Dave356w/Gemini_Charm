@@ -148,29 +148,119 @@ def github_api(path: str) -> str:
         return _redact(f"error={e}")
 
 
+_SSRF_BLOCKED_HOSTS = {"metadata.google.internal", "metadata", "localhost"}
+
+
+def _validate_public_url(url: str) -> str:
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ValueError("only http(s) URLs with a valid host are allowed")
+
+    host = parsed.hostname.lower().rstrip(".")
+    if host in _SSRF_BLOCKED_HOSTS or host.endswith((".internal", ".local", ".localhost")):
+        raise ValueError(f"blocked host: {host}")
+
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        raise ValueError(f"DNS resolution failed for {host}") from e
+
+    if not infos:
+        raise ValueError(f"no IP addresses resolved for {host}")
+
+    for _, _, _, _, sockaddr in infos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if getattr(ip, "ipv4_mapped", None) is not None:
+            ip = ip.ipv4_mapped
+        if (
+            not ip.is_global
+            or ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise ValueError(f"blocked non-global IP {ip} for host {host}")
+
+    return url
+
+
 def fetch_url(url: str) -> str:
     """Fetch a public webpage or JSON endpoint and return clean readable text.
     Unavailable after the run has read Gmail."""
     if _EMAIL_TAINTED:
         return _LOCKED_MSG.format(tool="fetch_url")
+    from urllib.parse import urljoin
     import requests
     from bs4 import BeautifulSoup
 
-    if not re.match(r"^https?://", url, re.I):
-        return "error=only http(s) URLs are allowed"
+    max_redirects = 5
+    max_bytes = 2_000_000
+    current = url
     try:
-        r = requests.get(url, headers={"User-Agent": "gemini-charm-worker/7.4"}, timeout=20)
-        ctype = r.headers.get("Content-Type", "")
+        r = None
+        for _ in range(max_redirects + 1):
+            _validate_public_url(current)
+            r = requests.get(
+                current,
+                headers={"User-Agent": "gemini-charm-worker/7.4"},
+                timeout=20,
+                allow_redirects=False,
+                stream=True,
+            )
+            headers = getattr(r, "headers", {}) or {}
+            is_redir = (
+                getattr(r, "is_redirect", False)
+                or getattr(r, "is_permanent_redirect", False)
+                or (getattr(r, "status_code", 0) in (301, 302, 303, 307, 308) and "Location" in headers)
+            )
+            if is_redir:
+                location = headers.get("Location")
+                if hasattr(r, "close"):
+                    r.close()
+                if not location:
+                    return "error=redirect missing Location header"
+                current = urljoin(current, location)
+                continue
+            break
+        else:
+            return "error=too many redirects"
+
+        if hasattr(r, "iter_content"):
+            chunks = []
+            total = 0
+            for chunk in r.iter_content(chunk_size=8192):
+                if not chunk:
+                    continue
+                remaining = max_bytes - total
+                if remaining <= 0:
+                    break
+                chunks.append(chunk[:remaining])
+                total += min(len(chunk), remaining)
+            raw_text = b"".join(chunks).decode(getattr(r, "encoding", None) or "utf-8", errors="replace")
+        else:
+            raw_text = str(getattr(r, "text", ""))[:max_bytes]
+        status_code = r.status_code
+        ctype = (getattr(r, "headers", {}) or {}).get("Content-Type", "")
+        if hasattr(r, "close"):
+            r.close()
+
         if "html" in ctype.lower():
-            soup = BeautifulSoup(r.text, "html.parser")
+            soup = BeautifulSoup(raw_text, "html.parser")
             for tag in soup(["script", "style", "noscript"]):
                 tag.decompose()
             text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
         else:
-            text = r.text
+            text = raw_text
         if len(text) > 12000:
             text = text[:12000] + _TRUNC
-        return f"status={r.status_code}\n{text}"
+        return f"status={status_code}\n{text}"
     except Exception as e:
         return _redact(f"error={e}")
 
