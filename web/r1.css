@@ -186,11 +186,14 @@ body.native-r1 #talk{display:none!important}
   border:1px solid var(--border);border-radius:16px;padding:11px 13px;
   font-size:14px;line-height:1.42;color:var(--text);
 }
-.task-item{display:flex;align-items:flex-start;gap:10px;cursor:pointer}
+.task-item{display:flex;align-items:center;gap:11px;cursor:pointer;transition:opacity .24s ease,transform .24s ease}
 .task-box{
-  width:19px;height:19px;border-radius:6px;flex-shrink:0;margin-top:1px;
-  border:1.5px solid #64748b;display:grid;place-items:center;font-size:11px;font-weight:800;
+  width:24px;height:24px;border-radius:7px;flex-shrink:0;
+  border:1.5px solid #64748b;display:grid;place-items:center;font-size:13px;font-weight:800;
+  transition:border-color .15s ease,background .15s ease,transform .15s ease;
 }
+.task-item.r1-focus .task-box{border-color:#7dd3fc;background:rgba(56,189,248,0.18);transform:scale(1.06)}
+.task-item.clearing{opacity:0;transform:translateX(14px) scale(.97);pointer-events:none}
 .task-item.done .task-box{background:var(--g-grad);border-color:transparent;color:#fff}
 .task-item.done .task-text{text-decoration:line-through;color:var(--muted)}
 .dream-actions{display:flex;gap:8px;margin-top:9px}
