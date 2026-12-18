@@ -134,10 +134,20 @@ def run_dream(day: str, model: str = DEEP_MODEL, account: str = "personal", no_s
     if not api_key:
         raise SystemExit("GEMINI_API_KEY is required to generate a dream reflection.")
 
-    existing_mem = "\n\n".join(filter(None, [
-        _read_optional(WS / "memory" / "facts.md"),
-        _read_optional(WS / "MEMORY.md"),
-    ]))
+    mem_files = [
+        ("memory/facts.md", WS / "memory" / "facts.md", "# Distilled Facts\n"),
+        ("memory/projects.md", WS / "memory" / "projects.md", "# Active Projects\n"),
+        ("memory/people.md", WS / "memory" / "people.md", "# People & Context\n"),
+    ]
+    existing_parts = []
+    for rel_m, p_m, _ in mem_files:
+        txt_m = _read_optional(p_m)
+        if txt_m:
+            existing_parts.append(f"### {rel_m}\n{txt_m}")
+    legacy_m = _read_optional(WS / "MEMORY.md")
+    if legacy_m:
+        existing_parts.append(f"### MEMORY.md\n{legacy_m}")
+    existing_mem = "\n\n".join(existing_parts)
 
     prompt = f"""You are Gemini Charm's nightly reflection runner.
 Analyze today's voice log against HEARTBEAT.md and existing memory.
@@ -158,7 +168,8 @@ Return clean Markdown using EXACTLY these four sections:
 - If nothing in existing memory was superseded, write "- None".
 
 {PROPOSED_HEADER}
-- Only NEW durable personal facts, preferences, or active project details NOT already in existing memory (and not covered by REPLACE above).
+- Only NEW durable facts, active project milestones, or people/contact details NOT already in existing memory (and not covered by REPLACE above).
+- Prefix project updates with "[projects] " and family/contact updates with "[people] "; leave general facts unprefixed (routed to memory/facts.md).
 - End each bullet with " [voice {day}]". Write "- None" if nothing should be added.
 
 --- HEARTBEAT.md ---
@@ -177,36 +188,55 @@ Return clean Markdown using EXACTLY these four sections:
     if not body:
         raise SystemExit("Model returned an empty reflection.")
 
-    # Apply dated in-place conflict edits before appending new facts
+    # Apply dated in-place conflict edits across facts.md, projects.md, and people.md
     edits = _extract_in_place_updates(body)
-    facts_p = WS / "memory" / "facts.md"
-    if edits and facts_p.exists():
-        ftxt = facts_p.read_text(encoding="utf-8")
-        applied = 0
-        for old_s, new_s in edits:
-            if old_s in ftxt:
-                ftxt = ftxt.replace(old_s, new_s, 1)
-                applied += 1
-        if applied:
-            facts_p.write_text(ftxt, encoding="utf-8")
-            print(f"Applied {applied} dated in-place memory update(s) in memory/facts.md")
+    if edits:
+        for rel_m, p_m, _ in mem_files:
+            if not p_m.exists():
+                continue
+            mtxt = p_m.read_text(encoding="utf-8")
+            applied = 0
+            for old_s, new_s in edits:
+                if old_s in mtxt:
+                    mtxt = mtxt.replace(old_s, new_s, 1)
+                    applied += 1
+            if applied:
+                p_m.write_text(mtxt, encoding="utf-8")
+                print(f"Applied {applied} dated in-place memory update(s) in {rel_m}")
 
-    # Auto-promote durable facts directly into memory/facts.md (and legacy MEMORY.md)
+    # Auto-promote durable facts into memory/facts.md, projects.md, or people.md
     promoted = _extract_promoted_facts(body)
     if promoted:
-        facts_p = WS / "memory" / "facts.md"
-        facts_p.parent.mkdir(parents=True, exist_ok=True)
-        existing_facts = facts_p.read_text(encoding="utf-8") if facts_p.exists() else "# Distilled Facts\n"
-        new_facts = [it for it in promoted if it not in existing_facts]
-        if new_facts:
-            block = f"\n\n## Dream {day}\n" + "\n".join(f"- {it}" for it in new_facts) + "\n"
-            facts_p.write_text(existing_facts.rstrip() + block, encoding="utf-8")
-            print(f"Auto-promoted {len(new_facts)} fact(s) to memory/facts.md")
+        buckets = {rel_m: [] for rel_m, _, _ in mem_files}
+        for it in promoted:
+            low = it.lower()
+            if low.startswith("[projects]"):
+                target, clean = "memory/projects.md", it[10:].lstrip(" :-")
+            elif low.startswith("[people]"):
+                target, clean = "memory/people.md", it[8:].lstrip(" :-")
+            elif low.startswith("[facts]"):
+                target, clean = "memory/facts.md", it[7:].lstrip(" :-")
+            else:
+                target, clean = "memory/facts.md", it
+            if clean:
+                buckets[target].append(clean)
+
+        for rel_m, p_m, header_m in mem_files:
+            items = buckets[rel_m]
+            if not items:
+                continue
+            p_m.parent.mkdir(parents=True, exist_ok=True)
+            existing_txt = p_m.read_text(encoding="utf-8") if p_m.exists() else header_m
+            new_items = [it for it in items if it not in existing_txt]
+            if new_items:
+                block = f"\n\n## Dream {day}\n" + "\n".join(f"- {it}" for it in new_items) + "\n"
+                p_m.write_text(existing_txt.rstrip() + block, encoding="utf-8")
+                print(f"Auto-promoted {len(new_items)} item(s) to {rel_m}")
 
         legacy_p = WS / "MEMORY.md"
-        if legacy_p.exists():
+        if legacy_p.exists() and buckets["memory/facts.md"]:
             lm = legacy_p.read_text(encoding="utf-8")
-            new_legacy = [it for it in promoted if it not in lm]
+            new_legacy = [it for it in buckets["memory/facts.md"] if it not in lm]
             if new_legacy:
                 legacy_p.write_text(lm.rstrip() + "\n" + "\n".join(f"- {it}" for it in new_legacy) + "\n", encoding="utf-8")
 
