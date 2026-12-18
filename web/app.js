@@ -243,7 +243,7 @@ async function loadTasks() {
     ]);
     const watches = (wRes.status === 'fulfilled' ? (wRes.value.watches || []) : []).filter(w => w.active);
     const jobs = (jRes.status === 'fulfilled' ? (jRes.value.jobs || []) : []).slice(0, 4);
-    const items = hRes.status === 'fulfilled' ? (hRes.value.items || []) : [];
+    const items = (hRes.status === 'fulfilled' ? (hRes.value.items || []) : []).filter(it => !it.done);
 
     if (!watches.length && !jobs.length && !items.length) {
       box.innerHTML = '<div class="empty">No active watches, jobs, or tasks yet.</div>';
