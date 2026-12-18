@@ -280,7 +280,7 @@ async function loadTasks() {
       parts.push(...items.map(it =>
         `<div class="card task-item ${it.done ? 'done' : ''}" data-line="${it.line}">
           <div class="task-box">${it.done ? '✓' : ''}</div>
-          <div class="task-text">${esc(it.text)}</div>
+          <div class="task-text">${esc((it.text || '').replace(/\s*\(outputs\/[^)]+\)\s*$/i, '').trim())}</div>
         </div>`
       ));
     }
@@ -302,7 +302,7 @@ async function loadTasks() {
           kind: 'output',
           model: 'neon',
           title: j.title || j.task_id,
-          subtitle: j.output_file ? `outputs/${j.output_file}` : (j.status || 'job'),
+          subtitle: j.output_file ? 'Saved to Drive' : (j.status || 'job'),
           body: j.summary || j.goal || 'No summary yet.',
         });
       };
