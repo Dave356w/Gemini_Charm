@@ -217,22 +217,84 @@ async function apiFetch(path, opts = {}) {
 async function loadTasks() {
   const box = $('#tasksList');
   try {
-    const data = await apiFetch('/api/heartbeat');
-    const items = data.items || [];
-    if (!items.length) { box.innerHTML = '<div class="empty">No active heartbeat tasks yet.</div>'; return; }
-    box.innerHTML = items.map(it =>
-      `<div class="card task-item ${it.done ? 'done' : ''}" data-line="${it.line}">
-        <div class="task-box">${it.done ? '✓' : ''}</div>
-        <div class="task-text">${esc(it.text)}</div>
-      </div>`
-    ).join('');
+    const [wRes, jRes, hRes] = await Promise.allSettled([
+      apiFetch('/api/watches'),
+      apiFetch('/api/jobs'),
+      apiFetch('/api/heartbeat'),
+    ]);
+    const watches = (wRes.status === 'fulfilled' ? (wRes.value.watches || []) : []).filter(w => w.active);
+    const jobs = (jRes.status === 'fulfilled' ? (jRes.value.jobs || []) : []).slice(0, 4);
+    const items = hRes.status === 'fulfilled' ? (hRes.value.items || []) : [];
+
+    if (!watches.length && !jobs.length && !items.length) {
+      box.innerHTML = '<div class="empty">No active watches, jobs, or tasks yet.</div>';
+      return;
+    }
+
+    const parts = [];
+    if (watches.length) {
+      parts.push('<div class="task-sec">Active Watches</div>');
+      parts.push(...watches.map(w =>
+        `<div class="card watch-item" data-wid="${esc(w.id)}">
+          <div class="watch-main">
+            <div class="watch-title">${esc(w.title)}</div>
+            <div class="watch-sub">${esc(w.last_summary || 'Waiting for next 15m poll…')}</div>
+          </div>
+          <button class="watch-stop" type="button" data-stop="${esc(w.id)}">Stop</button>
+        </div>`
+      ));
+    }
+    if (jobs.length) {
+      parts.push('<div class="task-sec">Agent Jobs</div>');
+      parts.push(...jobs.map((j, idx) =>
+        `<div class="card job-item" data-jidx="${idx}">
+          <div class="job-head">
+            <span class="job-title">${esc(j.title || j.task_id)}</span>
+            <span class="job-pill ${esc((j.status || '').toLowerCase())}">${esc((j.status || 'running').toUpperCase())}</span>
+          </div>
+          <div class="watch-sub">${esc(j.summary || j.goal || '')}</div>
+        </div>`
+      ));
+    }
+    if (items.length) {
+      parts.push('<div class="task-sec">Heartbeat</div>');
+      parts.push(...items.map(it =>
+        `<div class="card task-item ${it.done ? 'done' : ''}" data-line="${it.line}">
+          <div class="task-box">${it.done ? '✓' : ''}</div>
+          <div class="task-text">${esc(it.text)}</div>
+        </div>`
+      ));
+    }
+    box.innerHTML = parts.join('');
+
+    box.querySelectorAll('.watch-stop').forEach(btn => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        btn.disabled = true;
+        await apiFetch('/api/watches/clear', { method: 'POST', body: JSON.stringify({ id: btn.dataset.stop }) });
+        loadTasks();
+      };
+    });
+    box.querySelectorAll('.job-item').forEach(el => {
+      el.onclick = () => {
+        const j = jobs[Number(el.dataset.jidx)];
+        if (!j) return;
+        openStageCard({
+          kind: 'output',
+          model: 'neon',
+          title: j.title || j.task_id,
+          subtitle: j.output_file ? `outputs/${j.output_file}` : (j.status || 'job'),
+          body: j.summary || j.goal || 'No summary yet.',
+        });
+      };
+    });
     box.querySelectorAll('.task-item').forEach(el => {
       el.onclick = async () => {
         await apiFetch('/api/heartbeat/toggle', { method: 'POST', body: JSON.stringify({ line: Number(el.dataset.line) }) });
         loadTasks();
       };
     });
-  } catch { box.innerHTML = '<div class="empty">Heartbeat API will appear once synced.</div>'; }
+  } catch { box.innerHTML = '<div class="empty">Tasks API will appear once synced.</div>'; }
 }
 
 function switchTab(name) {

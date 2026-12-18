@@ -209,6 +209,18 @@ def api_watches(req: Request):
     return {"watches": fts.list_watches(active_only=False)}
 
 
+@app.post("/api/watches/clear")
+async def api_watches_clear(req: Request, background_tasks: BackgroundTasks):
+    _require_bearer(req, TOKEN)
+    data = await req.json()
+    target = str(data.get("id") or data.get("target") or "").strip()
+    n = await asyncio.to_thread(fts.clear_watch, target)
+    if n:
+        await _broadcast_ws({"type": "state_dirty", "area": "watches"})
+        background_tasks.add_task(drive_sync.sync_drive_now)
+    return {"ok": True, "cleared": n}
+
+
 def _check_watch_sync(api_key: str, title: str, query: str) -> tuple[str, str]:
     from google.genai import types as gt
     fast_model = os.getenv("CHARM_FAST_MODEL", "gemini-4-hydrogen")
@@ -229,16 +241,21 @@ def _check_watch_sync(api_key: str, title: str, query: str) -> tuple[str, str]:
         ),
     )
     raw = (resp.text or "").strip()
-    m = re.search(r"\{.*\}", raw, re.S)
-    if m:
-        try:
-            obj = json.loads(m.group(0))
-            fp_key = str(obj.get("fingerprint_key") or "").strip().upper()
-            summary = str(obj.get("summary") or "").strip()
-            if fp_key and summary:
-                return hashlib.sha256(fp_key.encode()).hexdigest()[:16], summary
-        except Exception:
-            pass
+    stripped = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I | re.S).strip()
+    dec = json.JSONDecoder()
+    for candidate in (stripped, raw):
+        idx = candidate.find("{")
+        while idx != -1:
+            try:
+                obj, _ = dec.raw_decode(candidate, idx)
+                if isinstance(obj, dict):
+                    fp_key = str(obj.get("fingerprint_key") or "").strip().upper()
+                    summary = str(obj.get("summary") or "").strip()
+                    if fp_key and summary:
+                        return hashlib.sha256(fp_key.encode()).hexdigest()[:16], summary
+            except Exception:
+                pass
+            idx = candidate.find("{", idx + 1)
     clean = re.sub(r"\s+", " ", raw).strip()[:280]
     return hashlib.sha256(clean.lower().encode()).hexdigest()[:16], clean
 
@@ -261,6 +278,7 @@ async def cron_watch(req: Request, background_tasks: BackgroundTasks):
         except Exception as e:
             results.append({"id": w["id"], "error": str(e)})
             continue
+        is_first = not bool(w["last_fingerprint"])
         changed = bool(fp and fp != w["last_fingerprint"])
         fts.update_watch_check(w["id"], fp, summary)
         if changed:
@@ -274,10 +292,11 @@ async def cron_watch(req: Request, background_tasks: BackgroundTasks):
                 "kind": "search",
                 "model": "hydrogen",
                 "title": f"Watch · {w['title']}",
-                "subtitle": "Status changed",
+                "subtitle": "Initial status" if is_first else "Status changed",
                 "body": summary,
             })
             await _broadcast_ws({"type": "state_dirty", "area": "heartbeat"})
+            await _broadcast_ws({"type": "state_dirty", "area": "watches"})
         results.append({"id": w["id"], "changed": changed})
     if alerts:
         background_tasks.add_task(drive_sync.sync_drive_now)

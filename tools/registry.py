@@ -655,15 +655,36 @@ async def dispatch_tool_call(fc, ws, state: dict, api_key: str, sync_fn) -> t.Fu
     if name == "set_watch":
         title = str(args.get("title") or "").strip()
         query = str(args.get("query") or title).strip()
+        if not title:
+            return t.FunctionResponse(id=fc.id, name=name, response={"error": "Watch title is required"})
         print(f"[tool] set_watch({title!r}, {query!r})")
         await ws.send_json({"type": "tool", "name": "Setting watch", "query": title[:36]})
         w = await asyncio.to_thread(fts.upsert_watch, title, query)
+        try:
+            await ws.send_json({"type": "state_dirty", "area": "watches"})
+        except Exception:
+            pass
+        try:
+            from storage import drive_sync
+            asyncio.create_task(drive_sync.sync_drive_now())
+        except Exception:
+            pass
         return t.FunctionResponse(id=fc.id, name=name, response={"ok": True, "watch": w})
 
     if name == "clear_watch":
         target = str(args.get("target") or "").strip()
         print(f"[tool] clear_watch({target!r})")
         n = await asyncio.to_thread(fts.clear_watch, target)
+        if n:
+            try:
+                await ws.send_json({"type": "state_dirty", "area": "watches"})
+            except Exception:
+                pass
+            try:
+                from storage import drive_sync
+                asyncio.create_task(drive_sync.sync_drive_now())
+            except Exception:
+                pass
         return t.FunctionResponse(id=fc.id, name=name, response={"ok": True, "cleared": n})
 
     return t.FunctionResponse(id=fc.id, name=name, response={"error": f"Unknown tool: {name}"})

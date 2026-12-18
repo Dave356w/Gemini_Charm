@@ -520,7 +520,75 @@ def list_recent_approvals(limit: int = 30) -> list[dict]:
         conn.close()
 
 
+_WATCHES_HYDRATED = False
+
+
+def _watches_state_path() -> Path:
+    return WS / "state" / "watches.json"
+
+
+def _export_watches_json(conn) -> None:
+    import json
+    import os
+
+    rows = conn.execute(
+        "SELECT id, title, query, active, last_fingerprint, last_summary, last_checked_at, created_at "
+        "FROM watches ORDER BY created_at DESC"
+    ).fetchall()
+    keys = ["id", "title", "query", "active", "last_fingerprint", "last_summary", "last_checked_at", "created_at"]
+    payload = [dict(zip(keys, r)) for r in rows]
+    p = _watches_state_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def hydrate_watches_from_state() -> int:
+    import json
+
+    global _WATCHES_HYDRATED
+    _WATCHES_HYDRATED = True
+    p = _watches_state_path()
+    if not p.exists():
+        return 0
+    try:
+        items = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(items, list):
+            return 0
+    except Exception:
+        return 0
+    conn = init_db()
+    restored = 0
+    try:
+        for w in items:
+            if not isinstance(w, dict) or not w.get("id"):
+                continue
+            cur = conn.execute(
+                """INSERT INTO watches (id, title, query, active, last_fingerprint, last_summary, last_checked_at, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO NOTHING""",
+                (
+                    str(w["id"])[:48],
+                    str(w.get("title") or w["id"])[:120],
+                    str(w.get("query") or w.get("title") or w["id"])[:300],
+                    1 if w.get("active", 1) else 0,
+                    str(w.get("last_fingerprint") or "")[:64],
+                    str(w.get("last_summary") or "")[:500],
+                    str(w.get("last_checked_at") or ""),
+                    str(w.get("created_at") or datetime.now(timezone.utc).isoformat()),
+                ),
+            )
+            restored += cur.rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return restored
+
+
 def upsert_watch(title: str, query: str) -> dict:
+    if not _WATCHES_HYDRATED:
+        hydrate_watches_from_state()
     title = (title or "").strip()[:120] or "Watch"
     query = (query or title).strip()[:300]
     wid = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:48] or "watch"
@@ -530,16 +598,23 @@ def upsert_watch(title: str, query: str) -> dict:
         conn.execute(
             """INSERT INTO watches (id, title, query, active, last_fingerprint, last_summary, last_checked_at, created_at)
                VALUES (?, ?, ?, 1, '', '', '', ?)
-               ON CONFLICT(id) DO UPDATE SET title=excluded.title, query=excluded.query, active=1""",
+               ON CONFLICT(id) DO UPDATE SET
+                 title=excluded.title,
+                 query=excluded.query,
+                 active=1,
+                 last_fingerprint=CASE WHEN watches.query != excluded.query THEN '' ELSE watches.last_fingerprint END""",
             (wid, title, query, now),
         )
         conn.commit()
+        _export_watches_json(conn)
     finally:
         conn.close()
     return {"id": wid, "title": title, "query": query, "active": True}
 
 
 def list_watches(active_only: bool = True) -> list[dict]:
+    if not _WATCHES_HYDRATED:
+        hydrate_watches_from_state()
     conn = init_db()
     try:
         sql = (
@@ -554,6 +629,8 @@ def list_watches(active_only: bool = True) -> list[dict]:
 
 
 def clear_watch(target: str) -> int:
+    if not _WATCHES_HYDRATED:
+        hydrate_watches_from_state()
     q = (target or "").strip().lower()
     if not q:
         return 0
@@ -567,6 +644,8 @@ def clear_watch(target: str) -> int:
                 (q, f"%{q}%"),
             )
         conn.commit()
+        if cur.rowcount:
+            _export_watches_json(conn)
         return cur.rowcount
     finally:
         conn.close()
@@ -581,5 +660,6 @@ def update_watch_check(watch_id: str, fingerprint: str, summary: str) -> None:
             (fingerprint[:64], summary[:500], now, watch_id),
         )
         conn.commit()
+        _export_watches_json(conn)
     finally:
         conn.close()
