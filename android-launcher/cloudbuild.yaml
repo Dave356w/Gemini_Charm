@@ -1,0 +1,8 @@
+steps:
+- name: 'ghcr.io/cirruslabs/android-sdk:34'
+  entrypoint: 'bash'
+  args: ['./build_apk.sh']
+artifacts:
+  objects:
+    location: 'gs://run-sources-gen-lang-client-0655137848-us-central1/charm-apk/'
+    paths: ['charm-launcher.apk']

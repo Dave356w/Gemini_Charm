@@ -1,2 +1,19 @@
 __pycache__/
 *.pyc
+
+android-launcher/debug.keystore
+android-launcher/src/com/charm/launcher/CharmConfig.java
+*.apk
+backup/
+*.bak
+*.db
+*.db-shm
+*.db-wal
+GeminiCharm/
+*.keystore
+local.properties
+*.log
+# Safety excludes
+secrets/
+.venv/
+venv/

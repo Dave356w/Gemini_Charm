@@ -1,0 +1,6 @@
+.gcloudignore
+.git
+build/
+charm-launcher.apk
+!local.properties
+!debug.keystore

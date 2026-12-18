@@ -1,0 +1,7 @@
+fastapi==0.141.1
+uvicorn==0.52.1
+websockets==17.4
+google-genai==3.10.0
+google-api-python-client
+google-auth-httplib2
+google-auth-oauthlib
