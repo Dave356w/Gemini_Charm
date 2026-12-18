@@ -29,6 +29,17 @@ public class LockService extends AccessibilityService implements SensorEventList
     private ScreenReceiver screenRx;
     private String fgPkg = "";
     private long lastF12Up = 0L;
+    private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable pendingLaunch = null;
+    private Runnable holdLaunchPtt = null;
+    private boolean f12HeldExternal = false;
+
+    private void launchCharm(boolean autoPtt) {
+        Intent i = new Intent(this, MainActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        if (autoPtt) i.putExtra("auto_ptt", true);
+        try { startActivity(i); } catch (Exception ignored) {}
+    }
 
     private static final class ScreenReceiver extends BroadcastReceiver {
         private final LockService svc;
@@ -132,22 +143,49 @@ public class LockService extends AccessibilityService implements SensorEventList
     @Override
     protected boolean onKeyEvent(KeyEvent e) {
         int code = e.getKeyCode();
-        // Global double-tap side button (F12) to sleep when outside Charm
-        if (code == KeyEvent.KEYCODE_F12 && !"com.charm.launcher".equals(fgPkg)) {
-            if (e.getRepeatCount() == 0 && e.getAction() == KeyEvent.ACTION_UP) {
+        boolean inCharm = MainActivity.isForeground();
+        // Global side button (F12) when outside Charm:
+        // hold >=250ms -> open Charm + start PTT; single-tap -> open Charm; double-tap -> sleep
+        if (code == KeyEvent.KEYCODE_F12 && !inCharm) {
+            if (e.getRepeatCount() > 0) return true;
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                if (pendingLaunch != null) { handler.removeCallbacks(pendingLaunch); pendingLaunch = null; }
+                f12HeldExternal = false;
+                holdLaunchPtt = () -> {
+                    f12HeldExternal = true;
+                    lastF12Up = 0L;
+                    launchCharm(true);
+                };
+                handler.postDelayed(holdLaunchPtt, 250L);
+                return true;
+            } else if (e.getAction() == KeyEvent.ACTION_UP) {
+                if (holdLaunchPtt != null) { handler.removeCallbacks(holdLaunchPtt); holdLaunchPtt = null; }
+                if (f12HeldExternal) {
+                    f12HeldExternal = false;
+                    return true;
+                }
                 long now = SystemClock.uptimeMillis();
                 if (now - lastF12Up < 550L) {
                     lastF12Up = 0L;
                     performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
-                    return true;
+                } else {
+                    lastF12Up = now;
+                    final long t = now;
+                    pendingLaunch = () -> {
+                        if (lastF12Up == t) {
+                            lastF12Up = 0L;
+                            launchCharm(false);
+                        }
+                    };
+                    handler.postDelayed(pendingLaunch, 550L);
                 }
-                lastF12Up = now;
+                return true;
             }
-            return super.onKeyEvent(e);
+            return true;
         }
         // AirPods controls when Charm is in the foreground:
         // single-squeeze -> PTT toggle; double/triple-squeeze or BT volume -> media volume
-        if ("com.charm.launcher".equals(fgPkg)) {
+        if (inCharm) {
             if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_HEADSETHOOK) {
                 if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
                     MainActivity.togglePttFromRemote();

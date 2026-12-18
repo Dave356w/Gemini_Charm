@@ -110,11 +110,30 @@ public class MainActivity extends Activity {
         }
     }
 
+    public static boolean isForeground() {
+        return activeInstance != null;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra("auto_ptt", false)) {
+            intent.removeExtra("auto_ptt");
+            handler.postDelayed(startPtt, 120L);
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         activeInstance = this;
         goImmersive();
+        Intent it = getIntent();
+        if (it != null && it.getBooleanExtra("auto_ptt", false)) {
+            it.removeExtra("auto_ptt");
+            handler.postDelayed(startPtt, 180L);
+        }
     }
 
     public void onPttEnded() {

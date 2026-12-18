@@ -43,7 +43,7 @@ const PALETTES = {
 const curRGB = PALETTES.live.map(c => c.slice());
 
 function resizeCanvas() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = document.body.classList.contains('native-r1') ? 1 : Math.min(window.devicePixelRatio || 1, 2);
   const w = app.clientWidth || 480;
   const h = app.clientHeight || 640;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
@@ -62,7 +62,8 @@ function startOrb() {
 function renderOrb(now = 0) {
   orbRaf = null;
   if (document.hidden) return;
-  if (activeTab !== 'talk' && now - lastOrbFrame < 100) {
+  const minFrameMs = activeTab !== 'talk' ? 100 : (phase === 'ready' || phase === 'off' ? 42 : 0);
+  if (minFrameMs && now - lastOrbFrame < minFrameMs) {
     orbRaf = requestAnimationFrame(renderOrb);
     return;
   }
@@ -439,6 +440,7 @@ function connect() {
         retryMs = 2000;
         setModelState('live', 'LIVE', false);
         setState('ready', 'READY', 'Hold the side key to speak.');
+        if (pendingPtt) { pendingPtt = false; press(); }
       }
       if (m.type === 'model_state') setModelState(m.model, m.label, !!m.pulse);
       if (m.type === 'stage_card') openStageCard(m);
@@ -479,10 +481,15 @@ function connect() {
   } catch { disconnect('Could not reach Gemini Cloud. Retrying…'); }
 }
 
+let pendingPtt = false, sleepTimer = null;
 async function press() {
   if (!confirmOverlay.hidden) return;
-  if (phase === 'off') { connect(); return; }
-  if (phase !== 'ready' || !ws || ws.readyState !== 1) return;
+  if (phase === 'off' || phase === 'connecting' || !ws || ws.readyState !== 1) {
+    pendingPtt = true;
+    if (phase === 'off') connect();
+    return;
+  }
+  if (phase !== 'ready') return;
   if (activeTab !== 'talk') switchTab('talk');
   clearTimeout(readyTimer); clearTimeout(fadeTimer);
   closeStageCard();
@@ -509,6 +516,7 @@ async function press() {
   } catch { if (socket === ws) disconnect('Microphone unavailable.'); }
 }
 function release() {
+  pendingPtt = false;
   held = false;
   window.CharmNative?.onPttEnded?.();
   if (phase !== 'talk') return;
@@ -651,7 +659,18 @@ onkeydown = e => {
 };
 onkeyup = e => { if (e.code === 'Space') release(); };
 onblur = release;
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { startOrb(); window.charmWake(); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(sleepTimer);
+    sleepTimer = setTimeout(() => {
+      if (document.hidden && ws && ws.readyState <= 1) disconnect('Sleeping…');
+    }, 60000);
+  } else {
+    clearTimeout(sleepTimer);
+    startOrb();
+    window.charmWake();
+  }
+});
 
 /* ---------- Boot ---------- */
 const params = new URLSearchParams(location.search);
