@@ -158,7 +158,7 @@ function setState(st, title, msg) {
   app.dataset.state = st;
   if (title !== undefined) statusEl.textContent = title;
   if (msg !== undefined) msgEl.textContent = msg;
-  if (st === 'ready') { talk.disabled = false; talk.classList.remove('active'); talkLabel.textContent = 'Hold to talk'; targetEnergy = 0.08; }
+  if (st === 'ready') { talk.disabled = false; talk.classList.remove('active'); talkLabel.textContent = 'Hold to talk'; targetEnergy = 0.08; window.CharmNative?.onTurnEnded?.(); }
   else if (st === 'talk') { talk.disabled = false; talk.classList.add('active'); talkLabel.textContent = 'Listening… Release to send'; }
   else if (st === 'waiting') { talk.disabled = true; talk.classList.remove('active'); talkLabel.textContent = 'Thinking…'; targetEnergy = 0.38; }
   else if (st === 'playing') { talk.disabled = true; talk.classList.remove('active'); talkLabel.textContent = 'Gemini speaking…'; targetEnergy = 0.62; }
@@ -388,7 +388,7 @@ function scheduleReconnect() {
   retryTimer = setTimeout(() => { retryMs = Math.min(retryMs * 1.5, 10000); connect(); }, retryMs);
 }
 function disconnect(reason = 'Reconnecting…') {
-  held = false; window.CharmNative?.onPttEnded?.(); clearTimeout(timer); clearTimeout(readyTimer); clearTimeout(fadeTimer);
+  held = false; window.CharmNative?.onPttEnded?.(); window.CharmNative?.onTurnEnded?.(); clearTimeout(timer); clearTimeout(readyTimer); clearTimeout(fadeTimer);
   stopMic(); node?.disconnect(); node = null;
   confirmOverlay.hidden = true; pendingConfirmId = null;
   if (ws?.readyState === 1) { try { ws.send('{"type":"sleep"}'); } catch {} }
@@ -486,7 +486,7 @@ async function press() {
   if (activeTab !== 'talk') switchTab('talk');
   clearTimeout(readyTimer); clearTimeout(fadeTimer);
   closeStageCard();
-  held = true; phase = 'permission'; const socket = ws;
+  held = true; phase = 'permission'; const socket = ws; window.CharmNative?.onPttStarted?.();
   setState('permission', 'OPENING MIC');
   try {
     await ensureAudio();

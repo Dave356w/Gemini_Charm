@@ -19,7 +19,9 @@ public class CharmNative {
     @JavascriptInterface public String getToken() { return CharmConfig.TOKEN; }
     @JavascriptInterface public boolean isNative() { return true; }
     @JavascriptInterface public void haptic(String type) { Haptics.play(act, type); }
+    @JavascriptInterface public void onPttStarted() { act.requestAudioFocus(); }
     @JavascriptInterface public void onPttEnded() { act.onPttEnded(); }
+    @JavascriptInterface public void onTurnEnded() { act.releaseAudioFocus(); }
 
     @JavascriptInterface public void handleAction(String json) {
         try {
@@ -81,6 +83,7 @@ public class CharmNative {
     }
 
     private void playYouTube(String videoId, String url, String query) {
+        act.releaseAudioFocus();
         act.runOnUiThread(() -> {
             if (isInstalled(PKG_YOUTUBE)) {
                 boolean launched = false;
@@ -116,6 +119,7 @@ public class CharmNative {
     }
 
     private void playYouTubeMusic(String videoId, String url, String query) {
+        act.releaseAudioFocus();
         act.runOnUiThread(() -> {
             if (isInstalled(PKG_YT_MUSIC)) {
                 boolean launched = false;

@@ -11,6 +11,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -34,9 +36,11 @@ public class MainActivity extends Activity {
     private Runnable pendingSelect = null;
     private boolean topZoneHeld = false;
     private boolean topZoneUsedWheel = false;
+    private AudioFocusRequest audioFocusReq = null;
 
     private final Runnable startPtt = () -> {
         pttActive = true;
+        requestAudioFocus();
         js("window.charmPTT && window.charmPTT(true)");
         Haptics.play(this, "ptt_start");
     };
@@ -120,6 +124,36 @@ public class MainActivity extends Activity {
         });
     }
 
+    public void requestAudioFocus() {
+        runOnUiThread(() -> {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (audioFocusReq == null) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+                audioFocusReq = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener(focusChange -> {})
+                    .build();
+            }
+            am.requestAudioFocus(audioFocusReq);
+        });
+    }
+
+    public void releaseAudioFocus() {
+        runOnUiThread(() -> {
+            if (audioFocusReq == null) return;
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.abandonAudioFocusRequest(audioFocusReq);
+            }
+            audioFocusReq = null;
+        });
+    }
+
     @Override
     protected void onPause() {
         handler.removeCallbacks(startPtt);
@@ -132,6 +166,7 @@ public class MainActivity extends Activity {
             js("window.charmPTT && window.charmPTT(false)");
             Haptics.play(this, "ptt_stop");
         }
+        releaseAudioFocus();
         topZoneHeld = false;
         topZoneUsedWheel = false;
         if (activeInstance == this) activeInstance = null;
@@ -149,6 +184,7 @@ public class MainActivity extends Activity {
                 Haptics.play(a, "ptt_stop");
             } else {
                 a.pttActive = true;
+                a.requestAudioFocus();
                 a.js("window.charmPTT && window.charmPTT(true)");
                 Haptics.play(a, "ptt_start");
             }
