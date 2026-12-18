@@ -11,7 +11,7 @@ const toolChip = $('#toolChip'), toolLabel = $('#toolLabel');
 const stageCard = $('#stageCard'), stageSheet = $('#stageSheet'), stageBadge = $('#stageBadge'), stageTitle = $('#stageTitle'), stageBody = $('#stageBody'), stageClose = $('#stageClose');
 const confirmOverlay = $('#confirmOverlay'), confirmBadge = $('#confirmBadge'), confirmTitle = $('#confirmTitle'), confirmSub = $('#confirmSub'), confirmDetails = $('#confirmDetails'), confirmApprove = $('#confirmApprove'), confirmCancel = $('#confirmCancel');
 const visionBox = $('#visionBox'), visionVideo = $('#visionVideo'), visionSnap = $('#visionSnap');
-const talk = $('#talk'), talkLabel = $('#talkLabel');
+const talk = $('#talk'), talkLabel = $('#talkLabel'), tasksDot = $('#tasksDot');
 
 const TABS = ['talk', 'tasks'];
 let ws = null, ctx = null, workletLoaded = false, stream = null, node = null, camStream = null;
@@ -54,7 +54,19 @@ function resizeCanvas() {
 resizeCanvas();
 window.addEventListener('resize', resizeCanvas);
 
-function renderOrb() {
+let orbRaf = null, orbCyRatio = 0.41, lastOrbFrame = 0;
+function startOrb() {
+  if (!orbRaf && !document.hidden) orbRaf = requestAnimationFrame(renderOrb);
+}
+
+function renderOrb(now = 0) {
+  orbRaf = null;
+  if (document.hidden) return;
+  if (activeTab !== 'talk' && now - lastOrbFrame < 100) {
+    orbRaf = requestAnimationFrame(renderOrb);
+    return;
+  }
+  lastOrbFrame = now;
   resizeCanvas();
   const isTalk = phase === 'talk', isPlay = phase === 'playing', isWait = phase === 'waiting';
   orbTick += isWait ? 0.036 : isTalk ? 0.028 : isPlay ? 0.026 : 0.014;
@@ -69,7 +81,14 @@ function renderOrb() {
   const rgba = (idx, a) => `rgba(${Math.round(curRGB[idx][0])},${Math.round(curRGB[idx][1])},${Math.round(curRGB[idx][2])},${a})`;
 
   const w = canvas.width, h = canvas.height;
-  const cx = w * 0.5, cy = h * 0.41;
+  if (activeTab === 'talk' && orbWrap) {
+    const ar = app.getBoundingClientRect(), or = orbWrap.getBoundingClientRect();
+    if (ar.height > 0 && or.height > 0) {
+      const targetCy = ((or.top - ar.top) + or.height * 0.5) / ar.height;
+      orbCyRatio += (targetCy - orbCyRatio) * 0.14;
+    }
+  }
+  const cx = w * 0.5, cy = h * orbCyRatio;
   const minDim = Math.min(w, h);
 
   c2d.globalCompositeOperation = 'source-over';
@@ -122,9 +141,9 @@ function renderOrb() {
   }
 
   c2d.globalCompositeOperation = 'source-over';
-  requestAnimationFrame(renderOrb);
+  orbRaf = requestAnimationFrame(renderOrb);
 }
-requestAnimationFrame(renderOrb);
+startOrb();
 
 /* ---------- Telemetry & State ---------- */
 function setModelState(model, label, pulse = false) {
@@ -305,7 +324,7 @@ function switchTab(name) {
   r1FocusIdx = -1;
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
   $$('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + name));
-  if (name === 'tasks') loadTasks();
+  if (name === 'tasks') { if (tasksDot) tasksDot.hidden = true; loadTasks(); }
 }
 $$('.tab').forEach(t => { t.onclick = () => switchTab(t.dataset.tab); });
 $('#refreshTasks').onclick = loadTasks;
@@ -379,7 +398,10 @@ function connect() {
       if (m.type === 'stage_card') openStageCard(m);
       if (m.type === 'confirm_action') showConfirmModal(m);
       if (m.type === 'confirm_dismiss') { confirmOverlay.hidden = true; pendingConfirmId = null; }
-      if (m.type === 'state_dirty' && activeTab === 'tasks') loadTasks();
+      if (m.type === 'state_dirty') {
+        if (activeTab === 'tasks') loadTasks();
+        else if (tasksDot) tasksDot.hidden = false;
+      }
       if (m.type === 'charm') {
         answer += m.text;
         msgEl.textContent = answer;
@@ -582,7 +604,7 @@ onkeydown = e => {
 };
 onkeyup = e => { if (e.code === 'Space') release(); };
 onblur = release;
-document.addEventListener('visibilitychange', () => { if (!document.hidden) window.charmWake(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { startOrb(); window.charmWake(); } });
 
 /* ---------- Boot ---------- */
 const params = new URLSearchParams(location.search);

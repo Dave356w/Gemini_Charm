@@ -145,9 +145,9 @@ body{display:flex;align-items:center;justify-content:center}
 .tool-pill[hidden]{display:none}
 .caption-scroll{
   width:100%;max-height:126px;overflow-y:auto;text-align:center;
-  scrollbar-width:none;padding:2px 4px;
-  -webkit-mask-image:linear-gradient(180deg,transparent 0%,#000 14%,#000 100%);
-  mask-image:linear-gradient(180deg,transparent 0%,#000 14%,#000 100%);
+  scrollbar-width:none;padding:10px 4px 2px;
+  -webkit-mask-image:linear-gradient(180deg,transparent 0,#000 10px,#000 100%);
+  mask-image:linear-gradient(180deg,transparent 0,#000 10px,#000 100%);
 }
 .caption-scroll::-webkit-scrollbar{display:none}
 .caption-text{
@@ -174,7 +174,7 @@ body.native-r1 #talk{display:none!important}
   border:1px solid var(--border);background:var(--glass);color:#e2e8f0;
   font-size:11px;font-weight:700;padding:5px 11px;border-radius:999px;cursor:pointer;
 }
-.scroll-list{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:9px;padding-bottom:6px;scrollbar-width:none}
+.scroll-list{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:9px;padding:4px 4px 8px;margin:0 -4px;scrollbar-width:none}
 .scroll-list::-webkit-scrollbar{display:none}
 .section-kicker{
   font-size:10.5px;font-weight:800;letter-spacing:.9px;text-transform:uppercase;
