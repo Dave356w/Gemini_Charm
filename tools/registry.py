@@ -34,8 +34,8 @@ MEMORY_TOOLS = [
             t.FunctionDeclaration(
                 name="add_heartbeat_item",
                 description=(
-                    "Append a task, reminder, follow-up, or quick note to HEARTBEAT.md "
-                    "when the user asks to track, remember a to-do, or add something to their heartbeat."
+                    "Save a quick scratchpad note, idea, or Charm-specific follow-up to HEARTBEAT.md "
+                    "(use add_google_task for personal to-dos/reminders, and set_watch for live changing external status like flights or weather)."
                 ),
                 parameters=t.Schema(
                     type=t.Type.OBJECT,
@@ -84,7 +84,10 @@ MEMORY_TOOLS = [
             ),
             t.FunctionDeclaration(
                 name="add_google_task",
-                description="Add a new task to the user's Google Tasks list.",
+                description=(
+                    "Add a personal to-do or reminder to Google Tasks (default whenever the user says "
+                    "'remind me to...', 'add ... to my list', or mentions a task/errand to do)."
+                ),
                 parameters=t.Schema(
                     type=t.Type.OBJECT,
                     properties={
@@ -108,7 +111,10 @@ MEMORY_TOOLS = [
             ),
             t.FunctionDeclaration(
                 name="search_gmail",
-                description="Search and read recent emails from the user's Gmail inbox (supports Gmail search syntax like 'is:unread', 'from:name', or keywords).",
+                description=(
+                    "Search and read recent emails from Gmail (supports 'is:unread', 'from:name', or keywords). "
+                    "Use for casual checks like 'check my email', 'did X email me?', or finding confirmations/receipts."
+                ),
                 parameters=t.Schema(
                     type=t.Type.OBJECT,
                     properties={
@@ -154,7 +160,7 @@ MEMORY_TOOLS = [
             ),
             t.FunctionDeclaration(
                 name="play_youtube",
-                description="Search and play a YouTube video on the Rabbit R1.",
+                description="Search and play a video on YouTube on the Rabbit R1 (use when the user asks to watch or see a video; default to play_youtube_music for songs, artists, or albums).",
                 parameters=t.Schema(
                     type=t.Type.OBJECT,
                     properties={
@@ -165,7 +171,7 @@ MEMORY_TOOLS = [
             ),
             t.FunctionDeclaration(
                 name="play_youtube_music",
-                description="Play a song, artist, album, or playlist on YouTube Music on the Rabbit R1.",
+                description="Play a song, artist, album, or playlist on YouTube Music on the Rabbit R1 (default whenever the user says 'play [song/artist/album/music]').",
                 parameters=t.Schema(
                     type=t.Type.OBJECT,
                     properties={
@@ -186,7 +192,10 @@ MEMORY_TOOLS = [
             ),
             t.FunctionDeclaration(
                 name="deep_think",
-                description="Delegate complex reasoning, research, analysis, math, coding, or detailed planning to the flagship high-intelligence model (gemini-4-neon).",
+                description=(
+                    "Delegate complex in-conversation reasoning, analysis, math, or architecture planning to gemini-4-neon. "
+                    "Do NOT use for GitHub repos, shell/code tasks, or multi-step background research (use dispatch_agent_task), or saving Drive docs (use create_drive_file)."
+                ),
                 parameters=t.Schema(
                     type=t.Type.OBJECT,
                     properties={
@@ -210,7 +219,10 @@ MEMORY_TOOLS = [
             ),
             t.FunctionDeclaration(
                 name="set_volume",
-                description="Set the Rabbit R1 media speaker volume percentage (0 to 100).",
+                description=(
+                    "Set the Rabbit R1 media speaker volume (0 to 100). For casual relative requests without a number, "
+                    "pick a sensible target directly without asking (mute=0, quiet/low=20, normal/half=50, loud=80, max=100)."
+                ),
                 parameters=t.Schema(
                     type=t.Type.OBJECT,
                     properties={
@@ -222,10 +234,11 @@ MEMORY_TOOLS = [
             t.FunctionDeclaration(
                 name="dispatch_agent_task",
                 description=(
-                    "Dispatch a long-running background task to the sandboxed charm-worker Cloud Run Job "
-                    "(shell, git, GitHub API, web fetch, read-only Calendar/Tasks/Gmail). Returns immediately "
-                    "so voice audio does not stall; report posts to TASKS and Drive outputs/ when finished. "
-                    "Use mode='readonly' by default; mode='write' triggers a Tier 2 Approve/Cancel confirmation on R1."
+                    "Run a multi-step background job via charm-worker (shell, git, GitHub repos/PRs/issues, web fetch, "
+                    "and read-only Calendar/Tasks/Gmail). Returns immediately so voice audio does not stall and posts "
+                    "the finished report to TASKS and Drive outputs/. Use whenever the user asks to check GitHub, "
+                    "research across multiple sources, or says 'work on this in the background' / 'send me a report'. "
+                    "Use mode='readonly' by default; mode='write' shows a Tier 2 Approve/Cancel card on R1."
                 ),
                 parameters=t.Schema(
                     type=t.Type.OBJECT,
@@ -240,8 +253,9 @@ MEMORY_TOOLS = [
             t.FunctionDeclaration(
                 name="set_watch",
                 description=(
-                    "Create or update a proactive background watch (e.g. flight status, schedule, or event) "
-                    "stored in SQLite. Alerts the R1 only when status changes (silence-on-no-change)."
+                    "Monitor live, changing external info in the background (flights, weather, scores, schedules, events) "
+                    "and alert the R1 only when status changes. Use whenever the user says 'keep an eye on', 'watch', "
+                    "'monitor', 'track [flight/game/weather]', or 'let me know if ... changes'."
                 ),
                 parameters=t.Schema(
                     type=t.Type.OBJECT,
@@ -253,8 +267,24 @@ MEMORY_TOOLS = [
                 ),
             ),
             t.FunctionDeclaration(
+                name="list_watches",
+                description=(
+                    "List currently active proactive watches and their latest status summary. "
+                    "Use when the user asks 'what are you watching?', checks active alerts, or before clearing a vaguely named watch."
+                ),
+                parameters=t.Schema(
+                    type=t.Type.OBJECT,
+                    properties={
+                        "active_only": t.Schema(type=t.Type.BOOLEAN, description="Only return active watches (default true)."),
+                    },
+                ),
+            ),
+            t.FunctionDeclaration(
                 name="clear_watch",
-                description="Deactivate an active proactive watch by title/id, or pass 'all' to clear all watches.",
+                description=(
+                    "Stop/deactivate an active watch by title or id, or pass 'all' to clear every watch "
+                    "(use when the user says 'stop watching', 'cancel that alert', or 'turn off notifications for...')."
+                ),
                 parameters=t.Schema(
                     type=t.Type.OBJECT,
                     properties={
@@ -670,6 +700,12 @@ async def dispatch_tool_call(fc, ws, state: dict, api_key: str, sync_fn) -> t.Fu
         except Exception:
             pass
         return t.FunctionResponse(id=fc.id, name=name, response={"ok": True, "watch": w})
+
+    if name == "list_watches":
+        active_only = bool(args.get("active_only", True))
+        print(f"[tool] list_watches(active_only={active_only})")
+        watches = await asyncio.to_thread(fts.list_watches, active_only)
+        return t.FunctionResponse(id=fc.id, name=name, response={"ok": True, "watches": watches})
 
     if name == "clear_watch":
         target = str(args.get("target") or "").strip()
